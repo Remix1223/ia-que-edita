@@ -1,0 +1,7 @@
+yt-dlp
+chat-downloader
+websocket-client
+TikTokLive
+faster-whisper
+scikit-image
+numpy

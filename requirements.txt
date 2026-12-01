@@ -1,0 +1,16 @@
+PySide6
+groq
+python-dotenv
+moviepy
+pillow
+numpy
+requests
+edge-tts
+opencv-python
+# --- Clipping ---
+yt-dlp
+chat-downloader
+websocket-client
+TikTokLive
+faster-whisper
+scikit-image

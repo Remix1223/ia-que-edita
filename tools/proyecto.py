@@ -604,6 +604,23 @@ class Proyecto:
             return e["id"]
         return self._cambiar(f"efecto {tipo} en {en}", f)
 
+    def agregar_efectos(self, lista, desc="efectos") -> list:
+        """Varios efectos de una vez (un solo «deshacer»). lista = [{"tipo", "en", "dur", "intensidad"}]."""
+        def f():
+            ids = []
+            for x in lista:
+                if x["tipo"] not in GOLPES:
+                    raise ErrorEdicion(f"no conozco el golpe «{x['tipo']}»")
+                a, d = self._tramo(x["en"], x["dur"], "efecto")
+                e = {"id": _id("e"), "tipo": x["tipo"], "en": round(a, 3), "dur": round(d, 3),
+                     "intensidad": _num(x.get("intensidad", 1.0), "intensidad", 0.1, 3)}
+                if x.get("grupo"):
+                    e["grupo"] = x["grupo"]
+                self.pistas["efectos"].append(e)
+                ids.append(e["id"])
+            return ids
+        return self._cambiar(desc, f)
+
     def agregar_sticker(self, ruta, en=0.0, dur=2.0, x=0.8, y=0.2, escala=0.3) -> str:
         """x, y = centro del sticker en fracción del cuadro (0-1). escala = ancho relativo al video."""
         if Path(ruta).suffix.lower() not in EXT_IMAGEN:

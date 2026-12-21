@@ -66,6 +66,7 @@ JSON (omite lo que no uses):
  "efectos": [{{"tipo": "...", "clip": 0, "en": seg, "dur": seg, "intensidad": 1}}],
  "camara_lenta": [{{"clip": 0, "en": seg, "dur": seg, "factor": 0.5}}],
  "rafaga_drop": {{"dur": 1.2, "cada": 0.15}} o null,
+ "golpes_al_ritmo": {{"zoom": true, "sacudida": true, "beats": "compas|todos|drops|ninguno"}} o null,
  "musica": {{"genero": "{'|'.join(GENEROS)}" o "consulta": "canción artista" o "archivo": "nombre",
    "volumen": 0.6, "ducking": true, "drop_en_clip": 0}} o null,
  "subtitulos": {{"modo": "dialogo|letra", "palabras_por_frase": 1, "posicion": "abajo", "tamano": "grande",
@@ -82,6 +83,8 @@ REGLAS:
 - drop_en_clip: el drop de la canción cae al empezar ese clip (para el momento más fuerte).
 - rafaga_drop: en el drop, ráfaga de cortes rapidísimos con los golpes más fuertes y flash en el primero
   (estilo AMV/épico). La app busca sola los golpes; solo dices cuánto dura y cada cuánto corta.
+- golpes_al_ritmo: la app pone zoom punch en cada golpe del video y en el ritmo, y sacudida en los más fuertes
+  (no hace falta que pongas esos efectos a mano en "efectos").
 - subtitulos: SOLO si el usuario los pide o si es alguien hablando (vlog, charla, diálogo importante).
   "letra" = la letra de la canción palabra por palabra, animada (neón/bloque alternando), sincronizada con la voz.
   Solo con una canción real con voz (la app comprueba que se oiga voz; los géneros generados son instrumentales).
@@ -105,6 +108,7 @@ ops posibles (tiempos en segundos de la LÍNEA DE TIEMPO, la que muestra el proy
  {{"op": "cortar", "modo": "quitar|quedarse", "inicio": s, "fin": s}}
  {{"op": "velocidad", "inicio": s, "fin": s, "factor": 0.5}}
  {{"op": "rafaga", "en": s o null (= el drop), "dur": 1.2, "cada": 0.15}}
+ {{"op": "golpes_al_ritmo", "zoom": true, "sacudida": true, "beats": "compas|todos|drops|ninguno"}}
  {{"op": "musica", "consulta": "canción artista" | "genero": "..." | "archivo": "...", "volumen": 0.6}} o {{"op": "musica", "quitar": true}}
  {{"op": "subtitulos", "modo": "dialogo|letra", "palabras_por_frase": 1, "color": "...", "fuente": "...", "tamano": "..."}}
  {{"op": "formato", "formato": "...", "relleno": "..."}}
@@ -568,6 +572,68 @@ class AgenteEditor:
             out["aviso"] = nota
         return out
 
+    def h_golpes_al_ritmo(self, zoom=True, sacudida=True, beats="compas", desde=0.0, hasta=None, max_por_segundo=1.5):
+        """Zoom punch en cada golpe del video y en el ritmo de la música, y sacudida en los golpes más fuertes.
+        beats: "compas" (el uno de cada compás), "todos", "drops" o "ninguno". Todo sale del análisis del audio,
+        en la PC. Reemplaza los golpes automáticos anteriores (no los que pusiste a mano)."""
+        from tools import golpes
+        p = self._p()
+        total = p.duracion()
+        hasta = total if hasta is None else min(total, float(hasta))
+        desde = max(0.0, float(desde or 0.0))
+        # 1) golpes del VIDEO (impactos de su audio) llevados a la línea de tiempo
+        hits = []
+        for c, s0, e0 in p.posiciones():
+            med = p.d["medios"][c["medio"]]
+            if not med.get("audio") or e0 - s0 < 0.25:
+                continue
+            vel = c.get("velocidad", 1.0)
+            for x in golpes.impactos(med["ruta"]):
+                if c["desde"] + 0.03 <= x["t"] <= c["hasta"] - 0.03:
+                    t = s0 + (x["t"] - c["desde"]) / vel
+                    if desde <= t < hasta and x["fuerza"] >= 2.5:
+                        hits.append((round(t, 3), x["fuerza"]))
+        # el más fuerte gana si dos golpes están pegados; y no más de max_por_segundo
+        hits.sort(key=lambda h: -h[1])
+        elegidos = []
+        sep = max(0.35, 1.0 / max(0.2, float(max_por_segundo)))
+        for t, f in hits:
+            if all(abs(t - u) >= sep for u, _f in elegidos):
+                elegidos.append((t, f))
+        elegidos.sort()
+        # 2) el RITMO de la música
+        bts, drops, _bpm = self._ritmo_linea()
+        unos = getattr(self, "_unos", [])
+        ritmo = {"compas": unos, "todos": bts, "drops": drops, "ninguno": []}.get(beats, unos)
+        ritmo = [b for b in ritmo if desde <= b < hasta and all(abs(b - t) >= 0.3 for t, _f in elegidos)]
+        efs = []
+        fuertes = sorted(f for _t, f in elegidos)
+        corte_fuerte = fuertes[int(len(fuertes) * 0.66)] if fuertes else 99
+        for t, f in elegidos:
+            if zoom:
+                efs.append({"tipo": "zoom_golpe", "en": t, "dur": 0.25, "intensidad": 1.0, "grupo": "auto"})
+            if sacudida and f >= corte_fuerte:
+                efs.append({"tipo": "sacudida", "en": t, "dur": 0.3, "intensidad": 0.9, "grupo": "auto"})
+        for b in ritmo:
+            if zoom:
+                efs.append({"tipo": "zoom_golpe", "en": b, "dur": 0.2, "intensidad": 0.55, "grupo": "auto"})
+        if not efs:
+            raise ErrorEdicion("no encontré golpes en el video ni ritmo en la música en ese tramo")
+        efs = [e for e in efs if e["en"] + 0.05 < total]
+        for e in list(p.pistas["efectos"]):                    # rehacer: fuera los automáticos de antes
+            if e.get("grupo") == "auto" and desde <= e["en"] < hasta:
+                p.pistas["efectos"].remove(e)
+        p.agregar_efectos(efs, "golpes al ritmo")
+        est = p.d.get("estilo_subtitulos") or {}
+        if est.get("animado") == "letra":                       # la palabra que cae en un golpe se agranda y vibra
+            est["golpes"] = [t for t, _f in elegidos] + list(drops)
+            p.d["estilo_subtitulos"] = est
+            p.guardar()
+        return {"golpes_video": len(elegidos), "en_ritmo": len(ritmo),
+                "zooms": sum(1 for e in efs if e["tipo"] == "zoom_golpe"),
+                "sacudidas": sum(1 for e in efs if e["tipo"] == "sacudida"),
+                "segundos_golpes": [t for t, _f in elegidos][:20]}
+
     def h_efecto(self, tipo, inicio, dur=None, intensidad=1.0):
         t = ALIAS_EFECTO.get(str(tipo).lower(), str(tipo).lower())
         if t in ("slow_mo", "camara_lenta"):
@@ -902,6 +968,7 @@ class AgenteEditor:
         rf = plan.get("rafaga_drop")
         if isinstance(rf, dict):
             self.ejecutar("rafaga", {"dur": rf.get("dur", 1.2), "cada": rf.get("cada", 0.15), "en": rf.get("en")})
+        gr = plan.get("golpes_al_ritmo")
         for t in plan.get("textos") or []:
             ini = t_linea(t, "agregar_texto")
             if ini is None:
@@ -920,6 +987,8 @@ class AgenteEditor:
         if isinstance(sub, dict) and sub.get("modo"):
             self.ejecutar("subtitulos", {k: sub.get(k) for k in ("modo", "palabras_por_frase", "posicion", "tamano",
                                                                  "color", "fuente")})
+        if isinstance(gr, dict):                     # después de subtítulos (la letra vibra en los golpes)
+            self.ejecutar("golpes_al_ritmo", {k: gr.get(k) for k in ("zoom", "sacudida", "beats")})
         # la cámara lenta va al final: alarga el video y corre lo de después
         lentas = [(t_linea(c, "velocidad"), c) for c in plan.get("camara_lenta") or []]
         for ini, c in sorted([x for x in lentas if x[0] is not None], key=lambda x: -x[0]):
@@ -996,6 +1065,8 @@ class AgenteEditor:
                 self.ejecutar("velocidad", a)
             elif op == "rafaga":
                 self.ejecutar("rafaga", a)
+            elif op == "golpes_al_ritmo":
+                self.ejecutar("golpes_al_ritmo", a)
             elif op == "musica":
                 self.ejecutar("poner_musica", a)
             elif op == "subtitulos":
@@ -1193,6 +1264,15 @@ def _describir(hechos):
             out.append(f"Formato {r.get('formato')} (relleno {r.get('relleno')}).")
         elif nombre == "sticker":
             out.append(f"Sticker «{Path(str(a.get('archivo'))).name}» en {_s(a.get('inicio'))}.")
+        elif nombre == "golpes_al_ritmo":
+            partes = []
+            if r.get("golpes_video"):
+                partes.append(f"zoom punch en {r['golpes_video']} golpes del video")
+            if r.get("sacudidas"):
+                partes.append(f"sacudida en los {r['sacudidas']} más fuertes")
+            if r.get("en_ritmo"):
+                partes.append(f"zoom suave en {r['en_ritmo']} tiempos de la música")
+            out.append("Golpes al ritmo: " + ", ".join(partes) + ".")
         elif nombre == "rafaga":
             out.append(f"Ráfaga de {r.get('cortes')} cortes (uno cada {r.get('cada')} s) con los momentos más fuertes,"
                        f" en {_s(r.get('en'))}" + (" con flash blanco en el primer golpe" if a.get("flash", True) else "")

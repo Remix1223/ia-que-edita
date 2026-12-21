@@ -189,25 +189,39 @@ def construir(p: Proyecto, escala=1.0, fps=None):
     # en orden y trim descarta lo que no es suyo, así que no se acumulan cuadros en memoria. (Antes era
     # split+overlay: overlay esperaba el primer cuadro del efecto y, con un efecto en el segundo 44 a 1080x1920,
     # ffmpeg guardaba ~44 s de cuadros en RAM y el render final no terminaba.)
+    # TODOS los efectos van en UNA sola pasada: la línea de tiempo se parte en tramos (límites ajustados a la
+    # rejilla de cuadros) y cada tramo lleva los efectos activos en él (aunque se pisen: zoom + sacudida). Así
+    # 30 golpes no son 30 pasadas del video completo.
     paso = 1.0 / (fps or 30)
-    for j, e in enumerate(p.pistas["efectos"]):
-        a, d = e["en"], min(e["dur"], total - e["en"])
-        if d <= 0:
-            continue
-        fx = _filtro_golpe(e["tipo"], d, e.get("intensidad", 1.0), W, H)
-        b = a + d
+    rej = lambda x: round(round(x / paso) * paso, 6)                       # noqa: E731
+    efs = []
+    for e in p.pistas["efectos"]:
+        a, b = rej(e["en"]), rej(min(e["en"] + e["dur"], total))
+        if b - a >= paso - 1e-6:
+            efs.append((a, b, e))
+    if efs:
+        fin = rej(total)
+        cortes = sorted({0.0, fin} | {a for a, _b, _e in efs} | {b for _a, b, _e in efs})
+        cortes = [c for c in cortes if 0.0 <= c <= fin]
+        tramos = [(x, y) for x, y in zip(cortes, cortes[1:]) if y - x >= paso - 1e-6]
         partes = []
-        if a >= paso:
-            partes.append(f"trim=end={_f(a)},setpts=PTS-STARTPTS")
-        partes.append(f"trim=start={_f(a)}:end={_f(b)},setpts=PTS-STARTPTS,{fx}")
-        if b <= total - paso:
-            partes.append(f"trim=start={_f(b)},setpts=PTS-STARTPTS")
+        for x, y in tramos:
+            cad = f"trim=start={_f(x)}:end={_f(y)},setpts=PTS-STARTPTS"
+            for a, b, e in efs:
+                if a <= x + 1e-6 and b >= y - 1e-6:                          # este efecto está activo aquí
+                    fx = _filtro_golpe(e["tipo"], b - a, e.get("intensidad", 1.0), W, H)
+                    # el filtro cuenta su t desde el inicio DEL EFECTO, no del tramo
+                    cad += f",setpts=PTS-STARTPTS+{_f(x - a)}/TB,{fx},setpts=PTS-STARTPTS"
+            partes.append(cad)
         n = len(partes)
-        g.append(f"[{cv}]split={n}" + "".join(f"[fs{j}_{i}]" for i in range(n)))
-        for i, fil in enumerate(partes):
-            g.append(f"[fs{j}_{i}]{fil},scale={W}:{H},setsar=1,format=yuv420p[fp{j}_{i}]")
-        g.append("".join(f"[fp{j}_{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[fo{j}]")
-        cv = f"fo{j}"
+        if n == 1:
+            g.append(f"[{cv}]{partes[0]},scale={W}:{H},setsar=1,format=yuv420p[fo]")
+        else:
+            g.append(f"[{cv}]split={n}" + "".join(f"[fs{i}]" for i in range(n)))
+            for i, fil in enumerate(partes):
+                g.append(f"[fs{i}]{fil},scale={W}:{H},setsar=1,format=yuv420p[fp{i}]")
+            g.append("".join(f"[fp{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[fo]")
+        cv = "fo"
 
     # --- stickers -----------------------------------------------------------------------------------------
     for j, s in enumerate(p.pistas["stickers"]):

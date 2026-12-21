@@ -37,7 +37,8 @@ FORMATOS = {"vertical": (1080, 1920), "horizontal": (1920, 1080), "cuadrado": (1
 RELLENOS = ("desenfoque", "recorte", "negro")
 POSICIONES = ("arriba", "centro", "abajo")
 TAMANOS = ("chico", "mediano", "grande", "gigante")
-ANIMACIONES_TEXTO = ("fundido", "ninguna")
+ANIMACIONES_TEXTO = ("fundido", "ninguna", "neon", "parpadeo")
+ESTILOS_TEXTO = ("normal", "neon")
 # golpes visuales (dibujados por el motor) + filtros de color de editor_libre.FILTROS
 GOLPES = ("destello", "sacudida", "zoom_golpe", "zoom", "glitch", "desenfoque", "negro", "vineta", "motion_blur")
 # nombre en español -> transición de ffmpeg (xfade)
@@ -351,7 +352,7 @@ class Proyecto:
                 if k in ("id", "medio"):
                     raise ErrorEdicion(f"no se puede cambiar «{k}»")
                 if k not in it and k not in ("transicion", "animacion", "x", "y", "volumen", "velocidad",
-                                             "bajar_con_voz", "intensidad", "color", "fuente", "tamano"):
+                                             "bajar_con_voz", "intensidad", "color", "fuente", "tamano", "estilo"):
                     raise ErrorEdicion(f"el elemento {id_} ({pista}) no tiene el campo «{k}»")
                 if k in ("en", "dur", "desde", "hasta", "volumen", "velocidad", "intensidad", "fade_in", "fade_out"):
                     v = _num(v, k, 0)
@@ -486,14 +487,21 @@ class Proyecto:
             raise ErrorEdicion(f"posición «{t['posicion']}» no existe; usa: {', '.join(POSICIONES)}")
         if t["tamano"] not in TAMANOS:
             raise ErrorEdicion(f"tamaño «{t['tamano']}» no existe; usa: {', '.join(TAMANOS)}")
+        if t.get("animacion", "fundido") not in ANIMACIONES_TEXTO:
+            raise ErrorEdicion(f"animación «{t['animacion']}» no existe; usa: {', '.join(ANIMACIONES_TEXTO)}")
+        if t.get("estilo", "normal") not in ESTILOS_TEXTO:
+            raise ErrorEdicion(f"estilo «{t['estilo']}» no existe; usa: {', '.join(ESTILOS_TEXTO)}")
 
     def agregar_texto(self, texto, en=0.0, dur=2.5, posicion="centro", tamano="grande", color="blanco",
-                      fuente="anton", animacion="fundido") -> str:
+                      fuente="anton", animacion="fundido", estilo="normal") -> str:
         def f():
             a, d = self._tramo(en, dur, "texto")
             t = {"id": _id("t"), "texto": str(texto).strip(), "en": round(a, 3), "dur": round(d, 3),
                  "posicion": posicion, "tamano": tamano, "color": color, "fuente": fuente,
-                 "animacion": animacion if animacion in ANIMACIONES_TEXTO else "fundido"}
+                 "animacion": animacion if animacion in ANIMACIONES_TEXTO else "fundido",
+                 "estilo": estilo if estilo in ESTILOS_TEXTO else "normal"}
+            if t["estilo"] == "neon" and t["animacion"] == "fundido":
+                t["animacion"] = "neon"                     # el neón entra parpadeando, como uno de verdad
             self._validar_texto(t)
             self.pistas["texto"].append(t)
             return t["id"]

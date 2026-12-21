@@ -69,7 +69,11 @@ def _filtro_golpe(tipo, dur, intensidad, W, H):
     raise ErrorRender(f"el motor no sabe dibujar el efecto «{tipo}»")
 
 
-def _y_texto(posicion, H):
+def _y_texto(posicion, H, centrar=False):
+    """centrar=True: el lienzo trae margen (brillo del neón), así que se coloca por su CENTRO en esa altura."""
+    if centrar:
+        return {"arriba": f"{int(H * 0.17)}-h/2", "centro": "(H-h)/2", "abajo": f"{int(H * 0.78)}-h/2"}.get(
+            posicion, "(H-h)/2")
     return {"arriba": f"{int(H * 0.10)}", "centro": "(H-h)/2", "abajo": f"{int(H * 0.72)}"}.get(posicion, "(H-h)/2")
 
 
@@ -231,7 +235,15 @@ def construir(p: Proyecto, escala=1.0, fps=None):
 
     # --- textos -------------------------------------------------------------------------------------------
     textos = list(p.pistas["texto"])
+    from tools import texto_animado as TA
     for j, t in enumerate(textos):
+        if TA.animado(t):                            # neón, pop, parpadeo…: secuencia de cuadros dibujada en la PC
+            k = entrada(["-f", "concat", "-safe", "0", "-i", str(TA.secuencia(t, W, fps, cache))])
+            g.append(f"[{k}:v]format=rgba,setpts=PTS-STARTPTS+{_f(t['en'])}/TB[tx{j}]")
+            g.append(f"[{cv}][tx{j}]overlay=x=(W-w)/2:y={_y_texto(t['posicion'], H, centrar=True)}:eof_action=pass:"
+                     f"enable='between(t,{_f(t['en'])},{_f(t['en'] + t['dur'])})'[to{j}]")
+            cv = f"to{j}"
+            continue
         png = _png_texto(t, W, cache)
         k = entrada(["-loop", "1", "-framerate", str(fps), "-t", _f(t["dur"]), "-i", str(png)])
         fades = ""

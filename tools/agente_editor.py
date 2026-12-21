@@ -61,7 +61,8 @@ JSON (omite lo que no uses):
  "clips": [{{"archivo": 1, "desde": seg, "hasta": seg, "velocidad": 1}}],
  "transiciones": [{{"despues_de_clip": 0, "tipo": "{'|'.join(['corte'] + list(TRANSICIONES))}", "dur": 0.4}}],
  "textos": [{{"texto": "...", "clip": 0, "en": seg, "dur": seg, "posicion": "{'|'.join(POSICIONES)}",
-   "tamano": "{'|'.join(TAMANOS)}", "color": "{'|'.join(COLORES)}", "fuente": "{'|'.join(FUENTES)}"}}],
+   "tamano": "{'|'.join(TAMANOS)}", "color": "{'|'.join(COLORES)}", "fuente": "{'|'.join(FUENTES)}",
+   "estilo": "normal|neon"}}],
  "efectos": [{{"tipo": "...", "clip": 0, "en": seg, "dur": seg, "intensidad": 1}}],
  "camara_lenta": [{{"clip": 0, "en": seg, "dur": seg, "factor": 0.5}}],
  "musica": {{"genero": "{'|'.join(GENEROS)}" o "consulta": "canción artista" o "archivo": "nombre",
@@ -72,6 +73,7 @@ REGLAS:
 - clips: tramos del video ORIGINAL (archivo = número de la lista de videos; desde/hasta en segundos del original),
   en el orden en que salen. Usa los momentos y escenas del mapa; evita las partes aburridas y las pantallas negras.
   Respeta el ritmo de corte del estilo (en AMV/épico: muchos tramos cortos, no un solo clip largo).
+- estilo "neon": letras con brillo que se encienden parpadeando (mejor en amarillo, naranja, rojo o blanco).
 - textos/efectos/camara_lenta: "clip" = índice del clip (0 = el primero) y "en" = segundos DESDE EL INICIO DE ESE
   CLIP. Efectos disponibles: {EFECTOS_TXT}.
 - drop_en_clip: el drop de la canción cae al empezar ese clip (para el momento más fuerte).
@@ -91,7 +93,7 @@ Responde SOLO JSON:
 ops posibles (tiempos en segundos de la LÍNEA DE TIEMPO, la que muestra el proyecto):
  {{"op": "editar", "id": "...", "campos": {{"color": "rojo", "tamano": "gigante", "en": 5, "dur": 2, "texto": "..."}}}}
  {{"op": "quitar", "id": "..."}}
- {{"op": "texto", "texto": "...", "inicio": s, "fin": s, "posicion": "...", "tamano": "...", "color": "...", "fuente": "..."}}
+ {{"op": "texto", "texto": "...", "inicio": s, "fin": s, "posicion": "...", "tamano": "...", "color": "...", "fuente": "...", "estilo": "normal|neon"}}
  {{"op": "efecto", "tipo": "...", "inicio": s, "dur": s, "intensidad": 1}}
  {{"op": "transicion", "en": s, "tipo": "...", "dur": 0.4}}
  {{"op": "cortar", "modo": "quitar|quedarse", "inicio": s, "fin": s}}
@@ -342,7 +344,7 @@ class AgenteEditor:
     def h_agregar_texto(self, texto=None, inicio=None, fin=None, id=None, **est):  # noqa: A002
         p = self._p()
         est = {k: v for k, v in est.items() if v is not None and k in ("posicion", "tamano", "color", "fuente",
-                                                                        "animacion")}
+                                                                        "animacion", "estilo")}
         if id:
             campos = dict(est)
             if texto is not None:
@@ -364,6 +366,8 @@ class AgenteEditor:
             raise ErrorEdicion(f"fin ({fin}) tiene que ser mayor que inicio ({ini})")
         defecto = {"posicion": "centro", "tamano": "grande", "color": "blanco", "fuente": "anton",
                    "animacion": "fundido"}
+        if est.get("estilo") == "neon":
+            defecto.update(fuente="tiltneon", color="amarillo", animacion="neon")
         defecto.update(est)
         tid = p.agregar_texto(texto, ini, dur, **defecto)
         aviso = None
@@ -815,7 +819,8 @@ class AgenteEditor:
                 continue
             self.ejecutar("agregar_texto", {"texto": t.get("texto"), "inicio": ini,
                                             "fin": ini + float(t.get("dur") or 2.0),
-                                            **{k: t.get(k) for k in ("posicion", "tamano", "color", "fuente")}})
+                                            **{k: t.get(k) for k in ("posicion", "tamano", "color", "fuente",
+                                                                     "estilo")}})
         for e in plan.get("efectos") or []:
             ini = t_linea(e, "efecto")
             if ini is None:
@@ -1062,6 +1067,8 @@ def _describir(hechos):
                 out.append(_frase_cambios(r.get("texto") or {}, r.get("cambios") or {}, a.get("id")))
             else:
                 estilo = ", ".join(str(a[k]) for k in ("tamano", "color", "fuente") if a.get(k))
+                if a.get("estilo") == "neon":
+                    estilo = "neón que se enciende parpadeando" + (", " + estilo if estilo else "")
                 out.append(f"Texto «{a.get('texto')}» de {_s(a.get('inicio'))} a {_s(a.get('fin'))}"
                            + (f" ({estilo})" if estilo else "") + ".")
         elif nombre == "efecto":

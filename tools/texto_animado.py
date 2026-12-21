@@ -23,7 +23,7 @@ NEON = {"amarillo": (255, 214, 30), "naranja": (255, 120, 10), "rojo": (255, 30,
         "rosa": (255, 60, 200), "azul": (40, 140, 255), "verde": (40, 255, 120), "morado": (170, 60, 255),
         "dorado": (255, 190, 60)}
 TAM = {"chico": 0.045, "mediano": 0.075, "grande": 0.11, "gigante": 0.16}
-VERSION = 3          # súbelo si cambia el dibujo (invalida la caché de cuadros)
+VERSION = 4          # súbelo si cambia el dibujo (invalida la caché de cuadros)
 # palabras clave: la fuente cambia con la emoción (sección 3, estilo A del prompt)
 FUENTE_EMOCION = {"fuerte": "anton", "solemne": "cinzel", "poetica": "pacifico"}
 COLOR_EMOCION = {"fuerte": "rojo", "solemne": "amarillo", "poetica": "rojo"}
@@ -37,6 +37,8 @@ def _fuente(clave, size):
 
 
 def _lineas(texto, f, ancho_max):
+    if "\n" in str(texto):                              # cortes de línea pedidos («WIN\nNER»)
+        return [li for parte in str(texto).split("\n") for li in _lineas(parte, f, ancho_max)]
     lineas, act = [], ""
     for p in str(texto).split():
         prueba = (act + " " + p).strip()
@@ -114,6 +116,8 @@ def _cuadros_neon(t, W, fps):
     paso = 1.0 / fps
     cuadros = []                                        # [(imagen, segundos)]
     patron = ENCENDIDO_NEON if t.get("animacion", "neon") in ("neon", "parpadeo") else [1]
+    if t.get("corto"):                                  # letra de canción: chispazo rápido, no un encendido largo
+        patron = [0.2, 1, 0, 1]
     escala = 30.0 / fps                                 # el patrón está pensado a 30 fps
     n = max(1, int(round(len(patron) / escala)))
     dur = float(t["dur"])
@@ -186,6 +190,104 @@ def _cuadros_pop(t, W, fps):
     for i in range(k):
         cs.append((_desvanecer(base, 1 - (i + 1) / (k + 1)), salida / k))
     return cs
+
+
+# ----------------------------------------------------------------------------- letra palabra por palabra
+# Alterna fuente y color según la palabra (estilo B del prompt): neón amarillo, bloque naranja, serif cursiva blanca
+# con brillo, bloque rojo.
+LOOKS_LETRA = [dict(estilo="neon", color="amarillo", fuente="tiltneon", mayus=True),
+               dict(estilo="clave", color="naranja", fuente="anton", mayus=True),
+               dict(estilo="neon", color="blanco", fuente="cormorant", mayus=False),
+               dict(estilo="clave", color="rojo", fuente="archivoblack", mayus=True)]
+
+
+def _partir(palabra):
+    """Palabras largas en dos líneas: WINNER -> WIN / NER."""
+    limpia = palabra.strip(" ,.;:!?¡¿\"'…")
+    if len(limpia) >= 8:
+        m = (len(limpia) + 1) // 2
+        return limpia[:m] + "\n" + limpia[m:]
+    return limpia
+
+
+def _recortar(cs, dur):
+    out, usado = [], 0.0
+    for img, d in cs:
+        if usado >= dur - 1e-4:
+            break
+        d = min(d, dur - usado)
+        out.append((img, d))
+        usado += d
+    return out
+
+
+def secuencia_letra(palabras, W, H, fps, carpeta: Path, total, tamano="gigante", golpes=()) -> Path:
+    """palabras = [{"texto", "en", "dur"}] (segundos de la línea de tiempo) -> .ffconcat de UNA sola entrada,
+    lienzo W x 42% de H, con huecos transparentes entre palabras. golpes = segundos donde hay un golpe/drop:
+    la palabra que cae ahí sale más grande."""
+    clave = hashlib.md5(json.dumps([VERSION, palabras, W, H, fps, total, tamano, list(golpes)]).encode()).hexdigest()[:12]
+    carpeta = Path(carpeta) / f"letra_{clave}"
+    lista = carpeta / "lista.ffconcat"
+    if lista.is_file():
+        return lista
+    carpeta.mkdir(parents=True, exist_ok=True)
+    alto = int(H * 0.42) // 2 * 2
+    vacio = carpeta / "vacio.png"
+    Image.new("RGBA", (W, alto), (0, 0, 0, 0)).save(vacio)
+    lineas = ["ffconcat version 1.0"]
+    n_png = [0]
+
+    def poner(img_o_ruta, dur):
+        if dur <= 1e-4:
+            return
+        if isinstance(img_o_ruta, Path):
+            ruta = img_o_ruta
+        else:
+            lienzo = Image.new("RGBA", (W, alto), (0, 0, 0, 0))
+            img = img_o_ruta
+            if img.size[0] > W or img.size[1] > alto:
+                img = img.copy()
+                img.thumbnail((W, alto))
+            lienzo.alpha_composite(img, ((W - img.size[0]) // 2, (alto - img.size[1]) // 2))
+            ruta = carpeta / f"p{n_png[0]:05d}.png"
+            n_png[0] += 1
+            lienzo.save(ruta, compress_level=1)
+        lineas.extend([f"file '{ruta.as_posix()}'", f"duration {dur:.4f}"])
+
+    t = 0.0
+    for i, pw in enumerate(sorted(palabras, key=lambda x: x["en"])):
+        en, dur = max(float(pw["en"]), t), float(pw["dur"])
+        dur -= en - float(pw["en"])
+        if dur < 0.06 or en >= total:
+            continue
+        dur = min(dur, total - en)
+        poner(vacio, en - t)
+        look = LOOKS_LETRA[i % len(LOOKS_LETRA)]
+        txt = _partir(pw["texto"])
+        txt = txt.upper() if look["mayus"] else txt
+        golpe = any(abs(g - en) <= 0.12 for g in golpes)
+        tam = "gigante" if golpe else tamano
+        tt = {"texto": txt, "dur": dur, "tamano": tam, "color": look["color"], "fuente": look["fuente"],
+              "estilo": look["estilo"], "animacion": "neon" if look["estilo"] == "neon" else "pop", "corto": True}
+        cs = _recortar(cuadros(tt, W, fps), dur)
+        if golpe:                                       # la palabra del golpe vibra unos cuadros
+            cs = [(_vibrar(img, k), d) if k < 6 else (img, d) for k, (img, d) in enumerate(cs)]
+        for img, d in cs:
+            poner(img, d)
+        t = en + dur
+    poner(vacio, max(0.1, total - t + 0.5))
+    lineas.append(f"file '{vacio.as_posix()}'")
+    lista.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+    return lista
+
+
+def _vibrar(img, k):
+    """Corre la imagen unos píxeles (sacudida) en el cuadro k."""
+    dx = [6, -5, 4, -4, 2, -1][k % 6]
+    dy = [-3, 4, -2, 3, -1, 1][k % 6]
+    lienzo = Image.new("RGBA", (img.size[0] + 16, img.size[1] + 16), (0, 0, 0, 0))
+    lienzo.alpha_composite(img, (8 + dx, 8 + dy))
+    return lienzo
 
 
 # ----------------------------------------------------------------------------- secuencia para ffmpeg

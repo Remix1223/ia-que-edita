@@ -80,7 +80,8 @@ REGLAS:
   CLIP. Efectos disponibles: {EFECTOS_TXT}.
 - drop_en_clip: el drop de la canción cae al empezar ese clip (para el momento más fuerte).
 - subtitulos: SOLO si el usuario los pide o si es alguien hablando (vlog, charla, diálogo importante).
-  "letra" solo con una canción real con voz (nunca con un género generado: son instrumentales).
+  "letra" = la letra de la canción palabra por palabra, animada (neón/bloque alternando), sincronizada con la voz.
+  Solo con una canción real con voz (la app comprueba que se oiga voz; los géneros generados son instrumentales).
 - Música: usa "consulta" SOLO si el usuario nombró una canción concreta (si no está en su PC, la app lo dirá).
   Si no nombró ninguna, usa "genero" (se genera sin derechos de autor). NUNCA inventes una consulta genérica.
 """
@@ -388,20 +389,27 @@ class AgenteEditor:
         n = max(1, min(8, int(palabras_por_frase or 3)))
         frases = []
         avisos = []
+        estilo_extra = {"animado": None}
         if modo == "letra":
             if not p.pistas["musica"]:
                 raise ErrorEdicion("no hay música puesta: primero usa poner_musica")
             m = p.pistas["musica"][0]
-            from tools import ritmos
-            if Path(m["ruta"]).resolve().parent == Path(ritmos.CACHE).resolve():
+            from tools import letra
+            if letra.es_beat_generado(m["ruta"]):
                 raise ErrorEdicion("la música es un beat instrumental generado por mí: no tiene letra que poner. "
                                    "Si quieres letra, pon una canción con voz (archivo en tu PC)")
-            self._estado("Escuchando la letra de la canción…")
-            palabras = ED.transcribir(m["ruta"], self._estado, idioma)
-            for f in _frases(palabras, n):
-                en = m["en"] + (f["t0"] - m["desde"])
+            # solo el tramo de la canción que suena en el video (más rápido); en la PC, sin gastar peticiones
+            r = letra.palabras(m["ruta"], idioma, self._estado, desde=m["desde"], dur=m["dur"])
+            if not r["hay_voz"]:
+                raise ErrorEdicion(f"no le puse letra: la canción no tiene voz clara ({r['motivo']})")
+            ws = r["palabras"]
+            for i, w in enumerate(ws):                 # palabra por palabra, hasta que empieza la siguiente
+                en = m["en"] + (w["t0"] - m["desde"])
+                sig = (m["en"] + ws[i + 1]["t0"] - m["desde"]) if i + 1 < len(ws) else en + 1.2
+                dur = max(0.18, min(sig - en, (w["t1"] - w["t0"]) + 0.35, 1.2))
                 if m["en"] <= en < m["en"] + m["dur"]:
-                    frases.append({"texto": f["texto"], "en": en, "dur": _dur_frase(f["texto"], f["t1"] - f["t0"])})
+                    frases.append({"texto": w["w"], "en": en, "dur": dur})
+            estilo_extra = {"animado": "letra", "posicion": est.get("posicion") or "centro"}
         else:
             hechos = set()
             for c in p.pistas["video"]:
@@ -424,7 +432,9 @@ class AgenteEditor:
             raise ErrorEdicion("no se entendió ninguna palabra en lo que queda del video" +
                                (f" ({'; '.join(avisos)})" if avisos else ""))
         frases.sort(key=lambda x: x["en"])
-        total = p.poner_subtitulos(frases, {k: est.get(k) for k in ("posicion", "tamano", "color", "fuente")})
+        estilo = {k: est.get(k) for k in ("posicion", "tamano", "color", "fuente")}
+        estilo.update(estilo_extra)
+        total = p.poner_subtitulos(frases, estilo)
         r = {"frases": total, "primeras": [f"{_mmss(f['en'])} {f['texto']}" for f in frases[:8]]}
         if avisos:
             r["avisos"] = avisos
@@ -1095,8 +1105,11 @@ def _describir(hechos):
             else:
                 out.append(f"Dividí el clip en el segundo {_s(a.get('inicio'))}.")
         elif nombre == "subtitulos":
-            out.append(f"Subtítulos ({'letra de la canción' if a.get('modo') == 'letra' else 'lo que dicen'}): "
-                       f"{r.get('frases')} frases.")
+            if a.get("modo") == "letra":
+                out.append(f"Letra de la canción palabra por palabra ({r.get('frases')} palabras), sincronizada "
+                           "con la voz.")
+            else:
+                out.append(f"Subtítulos de lo que dicen: {r.get('frases')} frases.")
         elif nombre == "editar_elemento":
             out.append(_frase_cambios(r.get("elemento") or {}, r.get("cambios") or {}, a.get("id"),
                                       a.get("campos") or {}))

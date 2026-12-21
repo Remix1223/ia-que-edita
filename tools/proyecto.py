@@ -628,6 +628,8 @@ class Proyecto:
             if estilo:
                 est = dict(self.d.get("estilo_subtitulos") or {})
                 est.update({k: v for k, v in estilo.items() if v})
+                if "animado" in estilo and not estilo["animado"]:
+                    est.pop("animado", None)
                 if est.get("posicion", "abajo") not in POSICIONES:
                     raise ErrorEdicion(f"posición «{est['posicion']}» no existe; usa: {', '.join(POSICIONES)}")
                 if est.get("tamano", "mediano") not in TAMANOS:

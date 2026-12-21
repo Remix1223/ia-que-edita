@@ -223,9 +223,20 @@ def construir(p: Proyecto, escala=1.0, fps=None):
         cv = f"so{j}"
 
     # --- subtítulos: UNA sola entrada (secuencia de PNG del mismo tamaño con su duración) -------------------
-    if p.pistas["subtitulos"]:
+    est = p.d.get("estilo_subtitulos") or {}
+    if p.pistas["subtitulos"] and est.get("animado") == "letra":     # letra palabra por palabra, animada
+        from tools import texto_animado as TA
+        lista = TA.secuencia_letra([{"texto": s["texto"], "en": s["en"], "dur": s["dur"]} for s in p.pistas["subtitulos"]],
+                                   W, H, fps, cache, total, est.get("tamano", "grande"), est.get("golpes") or ())
+        k = entrada(["-f", "concat", "-safe", "0", "-i", str(lista)])
+        alto = int(H * 0.42) // 2 * 2
+        y = {"arriba": int(H * 0.04), "centro": (H - alto) // 2, "abajo": int(H * 0.56)}.get(
+            est.get("posicion", "centro"), (H - alto) // 2)
+        g.append(f"[{k}:v]format=rgba,setpts=PTS-STARTPTS[subs]")
+        g.append(f"[{cv}][subs]overlay=x=0:y={y}:eof_action=pass[sub]")
+        cv = "sub"
+    elif p.pistas["subtitulos"]:
         k = entrada(["-f", "concat", "-safe", "0", "-i", str(_lista_subtitulos(p, W, H, cache))])
-        est = p.d.get("estilo_subtitulos") or {}
         alto = int(H * 0.30) // 2 * 2
         y = {"arriba": int(H * 0.06), "centro": (H - alto) // 2, "abajo": int(H * 0.64)}.get(
             est.get("posicion", "abajo"), int(H * 0.64))

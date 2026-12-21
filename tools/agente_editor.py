@@ -65,6 +65,7 @@ JSON (omite lo que no uses):
    "estilo": "normal|neon|clave", "emocion": "fuerte|solemne|poetica"}}],
  "efectos": [{{"tipo": "...", "clip": 0, "en": seg, "dur": seg, "intensidad": 1}}],
  "camara_lenta": [{{"clip": 0, "en": seg, "dur": seg, "factor": 0.5}}],
+ "rafaga_drop": {{"dur": 1.2, "cada": 0.15}} o null,
  "musica": {{"genero": "{'|'.join(GENEROS)}" o "consulta": "canción artista" o "archivo": "nombre",
    "volumen": 0.6, "ducking": true, "drop_en_clip": 0}} o null,
  "subtitulos": {{"modo": "dialogo|letra", "palabras_por_frase": 1, "posicion": "abajo", "tamano": "grande",
@@ -79,6 +80,8 @@ REGLAS:
 - textos/efectos/camara_lenta: "clip" = índice del clip (0 = el primero) y "en" = segundos DESDE EL INICIO DE ESE
   CLIP. Efectos disponibles: {EFECTOS_TXT}.
 - drop_en_clip: el drop de la canción cae al empezar ese clip (para el momento más fuerte).
+- rafaga_drop: en el drop, ráfaga de cortes rapidísimos con los golpes más fuertes y flash en el primero
+  (estilo AMV/épico). La app busca sola los golpes; solo dices cuánto dura y cada cuánto corta.
 - subtitulos: SOLO si el usuario los pide o si es alguien hablando (vlog, charla, diálogo importante).
   "letra" = la letra de la canción palabra por palabra, animada (neón/bloque alternando), sincronizada con la voz.
   Solo con una canción real con voz (la app comprueba que se oiga voz; los géneros generados son instrumentales).
@@ -101,6 +104,7 @@ ops posibles (tiempos en segundos de la LÍNEA DE TIEMPO, la que muestra el proy
  {{"op": "transicion", "en": s, "tipo": "...", "dur": 0.4}}
  {{"op": "cortar", "modo": "quitar|quedarse", "inicio": s, "fin": s}}
  {{"op": "velocidad", "inicio": s, "fin": s, "factor": 0.5}}
+ {{"op": "rafaga", "en": s o null (= el drop), "dur": 1.2, "cada": 0.15}}
  {{"op": "musica", "consulta": "canción artista" | "genero": "..." | "archivo": "...", "volumen": 0.6}} o {{"op": "musica", "quitar": true}}
  {{"op": "subtitulos", "modo": "dialogo|letra", "palabras_por_frase": 1, "color": "...", "fuente": "...", "tamano": "..."}}
  {{"op": "formato", "formato": "...", "relleno": "..."}}
@@ -499,6 +503,71 @@ class AgenteEditor:
             r["aviso"] = aviso
         return r
 
+    def _ritmo_linea(self):
+        """Beats y drops de la música EN SEGUNDOS DE LA LÍNEA DE TIEMPO. -> (beats, drops, bpm) o ([], [], None)."""
+        p = self._p()
+        if not p.pistas["musica"]:
+            return [], [], None
+        m = p.pistas["musica"][0]
+        from tools import modo_amv as AMV
+        r = AMV.analizar_ritmo(m["ruta"])
+        if not r:
+            return [], [], None
+        off = m["en"] - m["desde"]
+        dentro = lambda t: m["en"] <= t < m["en"] + m["dur"]            # noqa: E731
+        beats = [round(float(b) + off, 3) for b in r["beats"] if dentro(float(b) + off)]
+        drops = [round(float(r["beats"][i]) + off, 3) for i in r["caidas"] if dentro(float(r["beats"][i]) + off)]
+        self._unos = [round(float(b) + off, 3) for b in r["beats"][int(r.get("compas0", 0))::4] if dentro(float(b) + off)]
+        return beats, drops, r.get("bpm")
+
+    def h_rafaga(self, en=None, dur=1.2, cada=0.15, flash=True):
+        """Ráfaga de cortes rapidísimos (cada ~0,15 s) con los momentos más fuertes de los videos, desde el drop
+        (o desde «en»), con flash blanco en el primer golpe. No mueve nada más del edit."""
+        from tools import golpes
+        p = self._p()
+        total = p.duracion()
+        nota = None
+        if en is None:
+            _b, drops, _bpm = self._ritmo_linea()
+            if drops:
+                en = drops[0]
+            elif getattr(self, "_unos", None):          # música pareja, sin drop: en un «uno» de compás al ~40 %
+                en = min(self._unos, key=lambda u: abs(u - total * 0.4))
+                nota = (f"la música no tiene un drop claro, así que la puse en el compás del segundo {en:.1f}")
+            else:
+                raise ErrorEdicion("no hay música con ritmo para encontrar el drop; dime en qué segundo pongo la ráfaga")
+        a = float(en)
+        dur = max(0.3, min(float(dur or 1.2), 3.0, total - a))
+        cada = max(0.1, min(float(cada or 0.15), 0.5))
+        n = max(2, int(round(dur / cada)))
+        cada = dur / n
+        # momentos fuertes de todos los videos del proyecto, sin repetir lo que ya se ve alrededor del drop
+        candidatos = []
+        for mid, med in p.d["medios"].items():
+            if not med["ruta"].lower().endswith(EXT_VIDEO):
+                continue
+            usados = [(c["desde"] - 0.3, c["hasta"] + 0.3) for c, s0, e0 in p.posiciones()
+                      if c["medio"] == mid and e0 > a - 1.0 and s0 < a + dur + 1.0]
+            for x in golpes.momentos(med["ruta"], n=n * 2, min_sep=0.6, evitar=usados, min_mov=0.5):
+                candidatos.append((x["fuerza"], med["ruta"], x["t"]))
+        if len(candidatos) < 2:
+            raise ErrorEdicion("no encontré suficientes momentos fuertes en el video para la ráfaga")
+        candidatos.sort(key=lambda x: -x[0])
+        elegidos = candidatos[:n]
+        while len(elegidos) < n:                                 # pocos momentos: se repiten
+            elegidos += candidatos[: n - len(elegidos)]
+        # el más fuerte primero (es el golpe del drop, con flash) y el resto en orden del video
+        primero, resto = elegidos[0], sorted(elegidos[1:], key=lambda x: (x[1], x[2]))
+        tramos = [(r, max(0.0, t - cada * 0.35), max(0.0, t - cada * 0.35) + cada) for _f, r, t in [primero] + resto]
+        ids = p.reemplazar_tramo(a, a + dur, tramos)
+        if flash:
+            p.agregar_efecto("destello", round(a, 3), 0.12, 1.0)
+        out = {"en": round(a, 2), "dur": round(dur, 2), "cortes": len(ids), "cada": round(cada, 3),
+               "momentos": [f"{Path(r).name} {_mmss(t)}" for _f, r, t in [primero] + resto]}
+        if nota:
+            out["aviso"] = nota
+        return out
+
     def h_efecto(self, tipo, inicio, dur=None, intensidad=1.0):
         t = ALIAS_EFECTO.get(str(tipo).lower(), str(tipo).lower())
         if t in ("slow_mo", "camara_lenta"):
@@ -830,6 +899,9 @@ class AgenteEditor:
                 if self.ejecutar("poner_musica", args)["ok"]:
                     self.notas.append(f"no encontré «{mu.get('consulta') or mu.get('archivo')}» en tu PC, así que "
                                       f"generé una pista {args['genero']} sin derechos")
+        rf = plan.get("rafaga_drop")
+        if isinstance(rf, dict):
+            self.ejecutar("rafaga", {"dur": rf.get("dur", 1.2), "cada": rf.get("cada", 0.15), "en": rf.get("en")})
         for t in plan.get("textos") or []:
             ini = t_linea(t, "agregar_texto")
             if ini is None:
@@ -922,6 +994,8 @@ class AgenteEditor:
                 self.ejecutar("cortar", a)
             elif op == "velocidad":
                 self.ejecutar("velocidad", a)
+            elif op == "rafaga":
+                self.ejecutar("rafaga", a)
             elif op == "musica":
                 self.ejecutar("poner_musica", a)
             elif op == "subtitulos":
@@ -1119,6 +1193,10 @@ def _describir(hechos):
             out.append(f"Formato {r.get('formato')} (relleno {r.get('relleno')}).")
         elif nombre == "sticker":
             out.append(f"Sticker «{Path(str(a.get('archivo'))).name}» en {_s(a.get('inicio'))}.")
+        elif nombre == "rafaga":
+            out.append(f"Ráfaga de {r.get('cortes')} cortes (uno cada {r.get('cada')} s) con los momentos más fuertes,"
+                       f" en {_s(r.get('en'))}" + (" con flash blanco en el primer golpe" if a.get("flash", True) else "")
+                       + "." + (f" Ojo: {r['aviso']}." if r.get("aviso") else ""))
         elif nombre == "mover_clip":
             out.append("Cambié el orden de los clips.")
         else:

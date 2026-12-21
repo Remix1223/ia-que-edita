@@ -452,6 +452,54 @@ class Proyecto:
             self.pistas["musica"] = [m for m in self.pistas["musica"] if m["dur"] > 0.05]
         return self._cambiar(f"quitar del {inicio} al {fin}", f)
 
+    def reemplazar_tramo(self, inicio, fin, tramos, volumen=0.3) -> list:
+        """Cambia lo que se ve en [inicio, fin] de la línea de tiempo por otros tramos de video (ráfaga de cortes),
+        SIN mover nada más: textos, efectos y música se quedan donde estaban. tramos = [(ruta, desde, hasta)] cuya
+        duración sumada es fin - inicio. -> ids de los clips nuevos."""
+        def f():
+            a, b = _num(inicio, "inicio", 0), _num(fin, "fin", 0)
+            total = self.duracion()
+            if b > total + 1e-3 or b - a < 0.1:
+                raise ErrorEdicion(f"el tramo {a:.2f}-{b:.2f}s no está dentro del video ({total:.2f}s)")
+            antes, despues = [], []
+            for c, s, e in self.posiciones():
+                vel = c.get("velocidad", 1.0)
+                if e <= a + 1e-6:
+                    antes.append(c)
+                    continue
+                if s >= b - 1e-6:
+                    despues.append(c)
+                    continue
+                tr = c.pop("transicion", None)
+                if s < a - 0.05:
+                    antes.append(dict(c, hasta=round(c["desde"] + (a - s) * vel, 3)))
+                if e > b + 0.05:
+                    d = dict(c, id=_id("c"), desde=round(c["desde"] + (b - s) * vel, 3))
+                    if tr:
+                        d["transicion"] = tr
+                    despues.append(d)
+            if antes and antes[-1].get("transicion"):        # el corte a la ráfaga es seco
+                antes[-1] = {k: v for k, v in antes[-1].items() if k != "transicion"}
+            nuevos = []
+            for ruta, d0, d1 in tramos:
+                mid = self.registrar_medio(ruta)
+                dur_m = self.d["medios"][mid]["dur"]
+                d0, d1 = max(0.0, float(d0)), min(dur_m, float(d1))
+                if d1 - d0 < 0.03:
+                    raise ErrorEdicion(f"el tramo {d0:.2f}-{d1:.2f}s de «{Path(ruta).name}» es demasiado corto")
+                nuevos.append({"id": _id("c"), "medio": mid, "desde": round(d0, 3), "hasta": round(d1, 3),
+                               "velocidad": 1.0, "volumen": volumen})
+            self.pistas["video"] = [c for c in antes if c["hasta"] - c["desde"] >= 0.03] + nuevos + \
+                [c for c in despues if c["hasta"] - c["desde"] >= 0.03]
+            corrido = self.duracion() - total                # si se perdió alguna transición
+            if abs(corrido) > 0.005:
+                for pista in ("texto", "efectos", "stickers", "subtitulos", "musica"):
+                    for it in self.pistas[pista]:
+                        if it["en"] >= b - 1e-6:
+                            it["en"] = round(it["en"] + corrido, 3)
+            return [c["id"] for c in nuevos]
+        return self._cambiar(f"ráfaga del {inicio} al {fin}", f)
+
     def recortar(self, inicio, fin):
         """Se queda SOLO con [inicio, fin] de la línea de tiempo."""
         total = self.duracion()

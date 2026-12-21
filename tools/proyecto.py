@@ -240,8 +240,8 @@ class Proyecto:
                 out.append(a + (t_src - c["desde"]) / c.get("velocidad", 1.0))
         return out
 
-    def resumen(self) -> str:
-        """Descripción corta del proyecto para la IA (qué hay y dónde)."""
+    def resumen(self, detalle=False) -> str:
+        """Descripción corta del proyecto para la IA (qué hay y dónde). detalle=True agrega estilos de texto."""
         W, H = self.tamano()
         lineas = [f"Proyecto «{self.d['nombre']}» · {self.d['formato']} {W}x{H} · relleno {self.d['relleno']} · "
                   f"duración {self.duracion():.1f} s"]
@@ -257,12 +257,14 @@ class Proyecto:
             lineas.append(f"  video {c['id']}: {a:.1f}-{b:.1f}s ← «{Path(m.get('ruta', '?')).name}» "
                           f"del {c['desde']:.1f} al {c['hasta']:.1f}s" + (f" ({', '.join(extra)})" if extra else ""))
         for t in self.pistas["texto"]:
-            lineas.append(f"  texto {t['id']}: «{t['texto']}» {t['en']:.1f}-{t['en'] + t['dur']:.1f}s {t['posicion']}")
+            lineas.append(f"  texto {t['id']}: «{t['texto']}» {t['en']:.1f}-{t['en'] + t['dur']:.1f}s {t['posicion']}"
+                          + (f" · tamaño {t['tamano']} · color {t['color']} · fuente {t['fuente']}" if detalle else ""))
         for m in self.pistas["musica"]:
             lineas.append(f"  música {m['id']}: «{Path(m['ruta']).name}» {m['en']:.1f}-{m['en'] + m['dur']:.1f}s "
                           f"vol {m['volumen']:g}" + (" (baja con voz)" if m.get("bajar_con_voz") else ""))
         for e in self.pistas["efectos"]:
-            lineas.append(f"  efecto {e['id']}: {e['tipo']} {e['en']:.1f}-{e['en'] + e['dur']:.1f}s")
+            lineas.append(f"  efecto {e['id']}: {e['tipo']} {e['en']:.1f}-{e['en'] + e['dur']:.1f}s"
+                          + (f" · intensidad {e.get('intensidad', 1):g}" if detalle else ""))
         for s in self.pistas["stickers"]:
             lineas.append(f"  sticker {s['id']}: «{Path(s['ruta']).name}» {s['en']:.1f}-{s['en'] + s['dur']:.1f}s")
         if self.pistas["subtitulos"]:

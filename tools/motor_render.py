@@ -181,13 +181,28 @@ def construir(p: Proyecto, escala=1.0, fps=None):
         cv, ca = nv, na
 
     # --- efectos (cada uno solo en su tramo) --------------------------------------------------------------
+    # El video se parte en ANTES | TRAMO (con el efecto) | DESPUÉS y se vuelve a pegar con concat. concat consume
+    # en orden y trim descarta lo que no es suyo, así que no se acumulan cuadros en memoria. (Antes era
+    # split+overlay: overlay esperaba el primer cuadro del efecto y, con un efecto en el segundo 44 a 1080x1920,
+    # ffmpeg guardaba ~44 s de cuadros en RAM y el render final no terminaba.)
+    paso = 1.0 / (fps or 30)
     for j, e in enumerate(p.pistas["efectos"]):
         a, d = e["en"], min(e["dur"], total - e["en"])
+        if d <= 0:
+            continue
         fx = _filtro_golpe(e["tipo"], d, e.get("intensidad", 1.0), W, H)
-        g.append(f"[{cv}]split[fb{j}][fs{j}]")
-        g.append(f"[fs{j}]trim=start={_f(a)}:duration={_f(d)},setpts=PTS-STARTPTS,{fx},"
-                 f"setpts=PTS+{_f(a)}/TB[fx{j}]")
-        g.append(f"[fb{j}][fx{j}]overlay=0:0:eof_action=pass:enable='between(t,{_f(a)},{_f(a + d)})'[fo{j}]")
+        b = a + d
+        partes = []
+        if a >= paso:
+            partes.append(f"trim=end={_f(a)},setpts=PTS-STARTPTS")
+        partes.append(f"trim=start={_f(a)}:end={_f(b)},setpts=PTS-STARTPTS,{fx}")
+        if b <= total - paso:
+            partes.append(f"trim=start={_f(b)},setpts=PTS-STARTPTS")
+        n = len(partes)
+        g.append(f"[{cv}]split={n}" + "".join(f"[fs{j}_{i}]" for i in range(n)))
+        for i, fil in enumerate(partes):
+            g.append(f"[fs{j}_{i}]{fil},scale={W}:{H},setsar=1,format=yuv420p[fp{j}_{i}]")
+        g.append("".join(f"[fp{j}_{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[fo{j}]")
         cv = f"fo{j}"
 
     # --- stickers -----------------------------------------------------------------------------------------

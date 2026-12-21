@@ -1,15 +1,22 @@
 """
-AGENTE EDITOR: Luna edita conversando, con tool calling de Gemini (respaldo: Groq gpt-oss-120b) sobre un Proyecto con línea de tiempo.
+AGENTE EDITOR (ahorra peticiones): Luna edita con MUY pocas llamadas a la IA, para vivir de las cuotas gratis.
 
     from tools.agente_editor import AgenteEditor
-    ag = AgenteEditor(cliente_groq, prompt_sistema, on_estado=print)
+    ag = AgenteEditor(on_estado=print)
     r = ag.responder("hazme un edit épico de esto", ["C:/videos/pelea.mp4"])
-    # r = {"texto", "video" (preview o final REAL de este turno, o None), "opciones", "fallos"}
+    # r = {"texto", "voz", "video", "opciones", "fallos", "peticiones": [(modelo, ok, detalle)]}
 
-Reglas que el código garantiza (no dependen de que el modelo obedezca):
-- Cada herramienta devuelve {"ok": true, ...} o {"ok": false, "error": "..."}; nunca se oculta un error.
-- Si una herramienta falló y no se resolvió en el turno, la respuesta lleva un aviso «⚠️ Lo que no salió».
-- El video que se le enseña al usuario sale SOLO de un preview/render que de verdad se generó en este turno.
+Cuántas peticiones gasta:
+- Edit nuevo: analizar el video (1, con video; se guarda en caché) + PLAN COMPLETO en JSON (1) + revisar el preview
+  y corregirlo (1, con video). El código ejecuta el plan con las herramientas h_* (sin IA por herramienta).
+- Corrección puntual («ponlo rojo», «muévelo al 5»): 1 petición con un prompt mínimo.
+- Render final, deshacer, ver preview, guardar estilo: 0 peticiones (los entiende el código).
+Los modelos rotan (tools/cerebro.py) y cada petición se cuenta (tools/cuotas.py).
+
+Reglas que el código garantiza:
+- Cada herramienta devuelve {"ok": true, ...} o {"ok": false, "error": "..."}; lo que falla se le dice al usuario.
+- La IA escribe su plan ANTES de ejecutarlo; el resultado real lo agrega la app (nunca un «listo» inventado).
+- El video que se enseña sale SOLO de un preview/render que de verdad se generó en este turno.
 """
 import hashlib
 import json
@@ -18,8 +25,12 @@ import re
 import subprocess
 import time
 import traceback
+import unicodedata
 from pathlib import Path
 
+from tools import cerebro as CB
+from tools import cuotas
+from tools import prompt_luna as PL
 from tools.proyecto import (CARPETA_PROYECTOS, EXT_AUDIO, EXT_IMAGEN, EXT_VIDEO, FORMATOS, POSICIONES,
                             RELLENOS, TAMANOS, TRANSICIONES, ErrorEdicion, Proyecto, _slug, info_medio)
 
@@ -27,147 +38,82 @@ RAIZ = Path(__file__).resolve().parent.parent
 CARPETA_ESTILOS = RAIZ / "estilos"
 CARPETA_SALIDA = RAIZ / "videos_generados"
 CARPETA_MAPAS = CARPETA_PROYECTOS / "_mapas"
-MODELO = os.getenv("LUNA_MODELO_EDITOR", "openai/gpt-oss-120b")
-FIRMA_COMODIN = "skip_thought_signature_validator"   # Gemini 3 la acepta en llamadas que no generó él
-ESPERAS_GEMINI = (0, 6, 15, 30)    # 4 intentos: ante 503/límite por minuto espera y reintenta
-ESPERAS_GROQ = (0, 5)
-MAX_RONDAS = 30                 # llamadas al modelo por turno (cada una puede pedir varias herramientas)
-MAX_MENSAJES = 80               # memoria de la conversación del editor
-MAX_RESULTADO = 7000            # caracteres de cada resultado de herramienta que ve el modelo
+MAX_CHARS_MAPA = 4200           # el mapa del video que ve la IA (para caber en 8.000 tokens/min de Groq)
 FUENTES = ["anton", "bebas", "blackops", "luckiest", "pathway", "oswald", "tiltneon", "neonderthaw", "cormorant",
            "playfair", "abril", "dmserif", "marcellus", "cinzel", "lobster", "pacifico", "courier", "nunito",
            "archivoblack", "poppins_xb", "poppins_b"]
 COLORES = ["blanco", "amarillo", "rojo", "negro", "azul", "verde", "naranja", "rosa", "dorado", "morado"]
 GENEROS = ["phonk", "trap", "electro", "dembow", "bachata", "lofi"]
-# nombres que usa el prompt -> nombres del motor
 ALIAS_EFECTO = {"zoom_punch": "zoom_golpe", "shake": "sacudida", "flash": "destello", "vignette": "vineta",
                 "viñeta": "vineta", "blur": "desenfoque", "blanco_y_negro": "bn", "motionblur": "motion_blur"}
 ALIAS_TRANSICION = {"corte": "ninguna", "flash": "blanco", "blur": "desenfoque", "fade": "fundido",
                     "slide": "deslizar"}
+EFECTOS_TXT = ("golpes: zoom_punch, shake, flash, glitch, negro, motion_blur, desenfoque, vineta, zoom; "
+               "color: bn, sepia, calido, frio, cine, vivo, oscuro, vintage, anime, nitido")
 
-
-class _ErrorCerebro(Exception):
-    def __init__(self, mensaje, reintentable=False, espera=0.0):
-        super().__init__(mensaje)
-        self.reintentable = reintentable
-        self.espera = espera
-
-
-def _herr(nombre, descripcion, props, requeridos=()):
-    return {"type": "function", "function": {"name": nombre, "description": descripcion, "parameters": {
-        "type": "object", "properties": props, "required": list(requeridos)}}}
-
-
-_N = {"type": "number"}
-_S = {"type": "string"}
-
-HERRAMIENTAS = [
-    _herr("analizar_video", "Estudia un video ANTES de editar: duración, formato, tipo de contenido, momentos fuertes "
-          "(con segundos), partes aburridas, mejor gancho, cambios de escena, picos de volumen y lo que DICEN "
-          "(frases con tiempos). Los segundos son del video ORIGINAL (úsalos en agregar_clips desde/hasta).",
-          {"archivo": dict(_S, description="ruta o nombre del video (de los adjuntos o de la carpeta videos/)")},
-          ["archivo"]),
-    _herr("nuevo_proyecto", "Empieza un proyecto vacío (línea de tiempo nueva). Úsalo al editar un video nuevo.",
-          {"nombre": _S, "formato": {"type": "string", "enum": list(FORMATOS)},
-           "relleno": {"type": "string", "enum": list(RELLENOS),
-                       "description": "cómo meter un video de otra forma: desenfoque = el mismo video borroso "
-                                      "detrás; recorte = llena cortando; negro = barras"}}, ["formato"]),
-    _herr("agregar_clips", "Pone tramos de videos en la pista de video, en orden (al final o en 'posicion'). "
-          "Es como se arma el edit: un tramo por plano. desde/hasta son segundos del video ORIGINAL.",
-          {"clips": {"type": "array", "items": {"type": "object", "properties": {
-              "archivo": _S, "desde": _N, "hasta": _N,
-              "velocidad": dict(_N, description="1 normal, 0.5 cámara lenta, 2 doble")},
-              "required": ["archivo", "desde", "hasta"]}},
-           "posicion": dict(_N, description="índice donde insertar (0 = al principio); omítelo para el final"),
-           "reemplazar": {"type": "boolean", "description": "true = borra los clips que había antes"}},
-          ["clips"]),
-    _herr("cortar", "Corta la LÍNEA DE TIEMPO (segundos del video editado). modo quitar = borra [inicio, fin] y "
-          "junta lo demás (textos y efectos de después se corren solos); quedarse = deja solo [inicio, fin]; "
-          "dividir = parte el clip que está en 'inicio' en dos.",
-          {"modo": {"type": "string", "enum": ["quitar", "quedarse", "dividir"]}, "inicio": _N, "fin": _N},
-          ["modo", "inicio"]),
-    _herr("velocidad", "Cámara lenta (factor < 1) o rápida (> 1) solo en [inicio, fin] de la línea de tiempo.",
-          {"inicio": _N, "fin": _N, "factor": _N}, ["inicio", "fin", "factor"]),
-    _herr("mover_clip", "Cambia el orden de un clip de video.", {"id": _S, "posicion": _N}, ["id", "posicion"]),
-    _herr("agregar_texto", "Pone un texto encima del video (segundos de la línea de tiempo). Si pasas 'id' de un "
-          "texto que ya existe, CAMBIA solo los campos que mandes (para correcciones puntuales).",
-          {"id": dict(_S, description="id de un texto existente para modificarlo"), "texto": _S,
-           "inicio": _N, "fin": _N,
-           "posicion": {"type": "string", "enum": list(POSICIONES)},
-           "tamano": {"type": "string", "enum": list(TAMANOS)},
-           "color": {"type": "string", "enum": COLORES}, "fuente": {"type": "string", "enum": FUENTES},
-           "animacion": {"type": "string", "enum": ["fundido", "ninguna"]}}),
-    _herr("subtitulos", "Subtítulos automáticos palabra por palabra o por frases cortas. modo dialogo = lo que DICEN "
-          "en los clips; letra = la letra de la canción puesta con poner_musica. Reemplaza los subtítulos que "
-          "hubiera.",
-          {"modo": {"type": "string", "enum": ["dialogo", "letra"]},
-           "palabras_por_frase": dict(_N, description="1 = palabra por palabra (TikTok); 3-6 = frases"),
-           "posicion": {"type": "string", "enum": list(POSICIONES)},
-           "tamano": {"type": "string", "enum": list(TAMANOS)},
-           "color": {"type": "string", "enum": COLORES}, "fuente": {"type": "string", "enum": FUENTES},
-           "idioma": dict(_S, description="es, en… (por defecto es)")}, ["modo"]),
-    _herr("poner_musica", "Pone música de fondo (reemplaza la anterior). Usa 'archivo' (adjunto o de la carpeta "
-          "musica/), 'consulta' (nombre de canción a buscar) o 'genero' (se genera sin derechos de autor). "
-          "Devuelve BPM, beats y drops en segundos de la LÍNEA DE TIEMPO para cortar al ritmo.",
-          {"archivo": _S, "consulta": _S, "genero": {"type": "string", "enum": GENEROS},
-           "inicio": dict(_N, description="segundo de la línea de tiempo donde empieza a sonar (0)"),
-           "desde": dict(_N, description="segundo de la CANCIÓN desde donde suena"),
-           "volumen": dict(_N, description="0 a 1.5 (0.6 normal)"),
-           "ducking": {"type": "boolean", "description": "bajarla sola cuando hablan (true por defecto)"},
-           "alinear_drop_a_segundo": dict(_N, description="hace que el drop de la canción caiga en este segundo "
-                                                          "de la línea de tiempo"),
-           "quitar": {"type": "boolean", "description": "true = quitar toda la música"}}),
-    _herr("efecto", "Efecto visual en un tramo de la línea de tiempo. Golpes: zoom_punch, shake, flash, glitch, "
-          "negro, motion_blur, desenfoque, vineta, zoom. Color: bn, sepia, calido, frio, cine, vivo, oscuro, "
-          "vintage, anime, nitido. Para cámara lenta usa la herramienta velocidad.",
-          {"tipo": _S, "inicio": _N, "dur": dict(_N, description="segundos (omite para el valor típico)"),
-           "intensidad": dict(_N, description="0.3 suave, 1 normal, 2 fuerte")}, ["tipo", "inicio"]),
-    _herr("transicion", "Transición entre un clip y el SIGUIENTE. Indica el clip por 'id' o el segundo del corte en "
-          "'en'. tipo corte = sin transición.",
-          {"id": _S, "en": _N, "tipo": {"type": "string", "enum": ["corte"] + list(TRANSICIONES) + ["flash", "blur"]},
-           "dur": dict(_N, description="segundos (0.3-1 típico)")}, ["tipo"]),
-    _herr("sticker", "Pone una imagen o GIF encima (adjunto, de gifs/, imagenes/ o stickers_cache/).",
-          {"archivo": _S, "inicio": _N, "dur": _N, "x": dict(_N, description="0 izquierda - 1 derecha"),
-           "y": dict(_N, description="0 arriba - 1 abajo"), "escala": dict(_N, description="ancho relativo 0.05-1")},
-          ["archivo", "inicio"]),
-    _herr("editar_elemento", "Cambia campos de cualquier elemento por su id (clip: desde, hasta, velocidad, volumen; "
-          "música: volumen, en, desde; efecto: en, dur, intensidad; sticker: en, dur, x, y, escala).",
-          {"id": _S, "campos": {"type": "object"}}, ["id", "campos"]),
-    _herr("quitar_elemento", "Quita un elemento (clip, texto, música, efecto, sticker) por su id.", {"id": _S},
-          ["id"]),
-    _herr("formato", "Cambia el formato del video y cómo se rellena.",
-          {"formato": {"type": "string", "enum": list(FORMATOS)}, "relleno": {"type": "string", "enum": list(RELLENOS)}}),
-    _herr("ver_proyecto", "Muestra todo lo que hay en la línea de tiempo, con ids y segundos.", {}),
-    _herr("preview", "Render rápido en baja calidad para mirar. Necesario antes de enseñar el video.", {}),
-    _herr("revisar_preview", "Revisa tu propio preview: Gemini lo mira y escucha y dice fallos con su segundo, y "
-          "además se comprueba que el audio no sature y que los textos se puedan leer.", {}),
-    _herr("render_final", "Render en calidad completa (1080p) a la carpeta videos_generados. Solo cuando el "
-          "usuario aprueba.", {"nombre": _S}),
-    _herr("deshacer", "Deshace el último cambio del proyecto.", {}),
-    _herr("guardar_estilo", "Guarda el estilo del proyecto actual (formato, fuentes, colores, efectos, música, "
-          "ritmo) con un nombre, para repetirlo después.",
-          {"nombre": _S, "notas": dict(_S, description="cómo es el estilo en palabras (ritmo, cortes, efectos)")},
-          ["nombre"]),
-    _herr("cargar_estilo", "Carga un estilo guardado: aplica formato y subtítulos, y te devuelve la receta para que "
-          "la sigas. Sin nombre (o 'ultimo') = el del último video renderizado. Si no existe, lista los que hay.",
-          {"nombre": _S}),
-]
-
-CONTEXTO_APP = """
----------------------------------------------------------------------------------------------
-## CONTEXTO DE ESTA APP (lo pone el sistema)
----------------------------------------------------------------------------------------------
-- Tus herramientas reales son las que te llegan como funciones. Todos los tiempos de agregar_texto, efecto,
-  sticker, transicion, cortar y velocidad son segundos de la LÍNEA DE TIEMPO (el video editado); los de
-  analizar_video y agregar_clips (desde/hasta) son segundos del video ORIGINAL.
-- Cada herramienta responde {"ok": true, ...} o {"ok": false, "error": "..."}. Si algo falla: intenta arreglarlo
-  (otro valor, otra herramienta) y si no se puede, DILO con el motivo. Nunca digas que hiciste algo que no está
-  confirmado con "ok": true. Si algo que pide el usuario no existe en tus herramientas (por ejemplo texto detrás del
-  personaje, glow, efectos de sonido, reencuadre que sigue la cara), di que todavía no lo puedes hacer y ofrece lo
-  más cercano.
-- Para que el usuario vea el video tienes que llamar a preview (la app lo muestra sola). No pegues rutas.
-- Tu respuesta final sale en el chat y se lee en voz alta: corta (máximo 6 líneas), sin tablas, sin código.
+CONTRATO_PLAN = f"""
+TU TAREA: devolver el EDIT COMPLETO en UN solo JSON. La app lo ejecuta, hace el preview y le cuenta al usuario
+lo que de verdad se hizo (tú no escribes ese resumen).
+No puedes pedir nada más después: decide todo ahora con el mapa del video.
+JSON (omite lo que no uses):
+{{ "pregunta": "UNA pregunta solo si algo ambiguo cambia mucho el resultado (si no, vacío); igual armas tu opción",
+ "formato": "{'|'.join(FORMATOS)}", "relleno": "{'|'.join(RELLENOS)}",
+ "clips": [{{"archivo": 1, "desde": seg, "hasta": seg, "velocidad": 1}}],
+ "transiciones": [{{"despues_de_clip": 0, "tipo": "{'|'.join(['corte'] + list(TRANSICIONES))}", "dur": 0.4}}],
+ "textos": [{{"texto": "...", "clip": 0, "en": seg, "dur": seg, "posicion": "{'|'.join(POSICIONES)}",
+   "tamano": "{'|'.join(TAMANOS)}", "color": "{'|'.join(COLORES)}", "fuente": "{'|'.join(FUENTES)}"}}],
+ "efectos": [{{"tipo": "...", "clip": 0, "en": seg, "dur": seg, "intensidad": 1}}],
+ "camara_lenta": [{{"clip": 0, "en": seg, "dur": seg, "factor": 0.5}}],
+ "musica": {{"genero": "{'|'.join(GENEROS)}" o "consulta": "canción artista" o "archivo": "nombre",
+   "volumen": 0.6, "ducking": true, "drop_en_clip": 0}} o null,
+ "subtitulos": {{"modo": "dialogo|letra", "palabras_por_frase": 1, "posicion": "abajo", "tamano": "grande",
+   "color": "blanco", "fuente": "anton"}} o null}}
+REGLAS:
+- clips: tramos del video ORIGINAL (archivo = número de la lista de videos; desde/hasta en segundos del original),
+  en el orden en que salen. Usa los momentos y escenas del mapa; evita las partes aburridas y las pantallas negras.
+  Respeta el ritmo de corte del estilo (en AMV/épico: muchos tramos cortos, no un solo clip largo).
+- textos/efectos/camara_lenta: "clip" = índice del clip (0 = el primero) y "en" = segundos DESDE EL INICIO DE ESE
+  CLIP. Efectos disponibles: {EFECTOS_TXT}.
+- drop_en_clip: el drop de la canción cae al empezar ese clip (para el momento más fuerte).
+- subtitulos: SOLO si el usuario los pide o si es alguien hablando (vlog, charla, diálogo importante).
+  "letra" solo con una canción real con voz (nunca con un género generado: son instrumentales).
+- Música: usa "consulta" SOLO si el usuario nombró una canción concreta (si no está en su PC, la app lo dirá).
+  Si no nombró ninguna, usa "genero" (se genera sin derechos de autor). NUNCA inventes una consulta genérica.
 """
+
+SISTEMA_CORRECCION = f"""Eres Luna, editora de video. El usuario pide un CAMBIO PUNTUAL sobre un proyecto que ya existe.
+Cambia SOLO lo que pide y nada más. Tamaños de menor a mayor: {', '.join(TAMANOS)} (si ya está en el máximo, dilo).
+Colores: {', '.join(COLORES)}. Fuentes: {', '.join(FUENTES)}. Posiciones: {', '.join(POSICIONES)}.
+Efectos: {EFECTOS_TXT}. Transiciones: corte, {', '.join(TRANSICIONES)}. Géneros: {', '.join(GENEROS)}.
+Responde SOLO JSON:
+{{"ops": [ ... ], "respuesta": "SOLO si ops = []: por qué no cambias nada o la respuesta a su duda"}}
+(La app le cuenta al usuario lo que de verdad se cambió: no lo describas tú.)
+ops posibles (tiempos en segundos de la LÍNEA DE TIEMPO, la que muestra el proyecto):
+ {{"op": "editar", "id": "...", "campos": {{"color": "rojo", "tamano": "gigante", "en": 5, "dur": 2, "texto": "..."}}}}
+ {{"op": "quitar", "id": "..."}}
+ {{"op": "texto", "texto": "...", "inicio": s, "fin": s, "posicion": "...", "tamano": "...", "color": "...", "fuente": "..."}}
+ {{"op": "efecto", "tipo": "...", "inicio": s, "dur": s, "intensidad": 1}}
+ {{"op": "transicion", "en": s, "tipo": "...", "dur": 0.4}}
+ {{"op": "cortar", "modo": "quitar|quedarse", "inicio": s, "fin": s}}
+ {{"op": "velocidad", "inicio": s, "fin": s, "factor": 0.5}}
+ {{"op": "musica", "consulta": "canción artista" | "genero": "..." | "archivo": "...", "volumen": 0.6}} o {{"op": "musica", "quitar": true}}
+ {{"op": "subtitulos", "modo": "dialogo|letra", "palabras_por_frase": 1, "color": "...", "fuente": "...", "tamano": "..."}}
+ {{"op": "formato", "formato": "...", "relleno": "..."}}
+ {{"op": "rehacer_todo"}}  (SOLO si pide un edit totalmente distinto: otro estilo, otra idea)
+Si no es un cambio de edición, ops = [] y respondes en "respuesta"."""
+
+SISTEMA_REVISION = f"""Eres Luna revisando TU PROPIO preview como una editora exigente. Mira y escucha el video.
+Busca fallos concretos con su segundo: texto que tapa caras o no se lee, planos aburridos o repetidos, pantallas
+negras, cortes fuera de ritmo, efectos exagerados, gancho débil en los primeros 2 s, final sin cierre.
+OJO: el video original puede traer textos o subtítulos QUEMADOS en la imagen. Esos NO son elementos del proyecto
+y no se pueden quitar: solo corrige elementos que estén en la lista del proyecto (con su id y su texto exacto).
+Corrige SOLO lo importante (máximo 5 ops) con las mismas ops del editor:
+ {{"op": "editar", "id": "...", "campos": {{...}}}}, {{"op": "quitar", "id": "..."}}, {{"op": "efecto", "tipo": "...", "inicio": s, "dur": s}},
+ cortar {{modo, inicio, fin}},
+ velocidad {{inicio, fin, factor}}, transicion {{en, tipo, dur}}.
+Efectos: {EFECTOS_TXT}. Tiempos en segundos de la línea de tiempo.
+Responde SOLO JSON: {{"nota": 1-10, "resumen": "una frase honesta", "problemas": [{{"segundo": s, "detalle": "..."}}],
+ "ops": [...]}}. Si está bien, ops = [] y no inventes fallos."""
 
 
 def _json(x):
@@ -179,21 +125,29 @@ def _mmss(t):
     return f"{int(t // 60)}:{t % 60:04.1f}"
 
 
+def _n(x):
+    x = unicodedata.normalize("NFD", str(x or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", x)).strip()
+
+
 class AgenteEditor:
-    def __init__(self, cliente, prompt_sistema, on_estado=None, modelo=MODELO):
-        self.cliente = cliente
-        self.prompt = prompt_sistema
+    def __init__(self, cliente=None, prompt_sistema=None, on_estado=None, **_):
+        # cliente/prompt_sistema se aceptan por compatibilidad: el cerebro es tools/cerebro.py y el prompt se
+        # arma por partes con tools/prompt_luna.py
         self.on_estado = on_estado
-        self.modelo = modelo
         self.proyecto = None
-        self.mensajes = []            # conversación del editor (sin el system, que se arma en cada llamada)
         self.adjuntos = []            # archivos que mandó el usuario en esta sesión
         self.mapas = {}               # ruta -> mapa del video (analizar_video)
         self._turno = []              # [(herramienta, ok, error)] del turno actual
-        self._avisos_cerebro = []
-        self.cerebro = None           # "Gemini" o "Groq": quién respondió la última vez
-        self.modelo_real = None       # modelo exacto (p. ej. gemini-3.8-flash)
         self._video_turno = None
+        self.peticiones = []          # [(modelo, ok, detalle)] peticiones a la IA de este turno
+        self.cerebro = None           # quién respondió la última vez (p. ej. «Gemini Flash-Lite (gemini-3.5-flash-lite)»)
+        self.revision = None
+        self.notas = []               # avisos de este turno que no son fallos («generé phonk porque…»)
+        self._hechos = []             # [(herramienta, args, resultado)] lo que DE VERDAD se ejecutó este turno
+        self._inicio_revision = None  # desde qué índice de _hechos son correcciones de la autorrevisión
+        self._pedido = ""
+        self._respuesta_local = ""
 
     # ------------------------------------------------------------------ utilidades
     def _estado(self, msg):
@@ -263,25 +217,35 @@ class AgenteEditor:
                 "orientacion": "vertical" if inf["h"] > inf["w"] else ("cuadrado" if inf["h"] == inf["w"]
                                                                         else "horizontal"),
                 "avisos": []}
-        # 1) Gemini mira y escucha el video completo
+        # 1) un modelo Gemini mira y escucha el video completo (1 petición; Flash -> Flash-Lite si no hay cuota)
         from tools import gemini as GM
         hay_voz = inf["audio"]
-        if GM.disponible():
-            self._estado("Luna está mirando tu video (Gemini)…")
+        d = _analisis_en_cache(ruta)
+        if d is None and GM.disponible():
+            self._estado("Luna está mirando tu video…")
             try:
-                d = GM.analizar_video(ruta, self._estado)
-                hay_voz = d.get("hay_voz", hay_voz) is not False and inf["audio"]
-                mapa.update({k: d.get(k) for k in ("tipo", "juego", "ambiente", "resumen", "hay_voz", "idioma",
-                                                   "mejor_gancho", "titulo", "musica_sugerida")})
-                mapa["momentos"] = [{"inicio": round(float(m.get("inicio", 0)), 1),
-                                     "fin": round(float(m.get("fin", 0)), 1), "que_pasa": m.get("que_pasa"),
-                                     "intensidad": m.get("intensidad"), "tipo": m.get("tipo"),
-                                     "emocion": m.get("emocion")} for m in (d.get("momentos") or [])][:30]
-                mapa["aburrido"] = d.get("aburrido") or []
+                if dur <= GM.PARTE_SEG * 1.25:
+                    d, quien = CB.pedir_json("Eres editor de video. Responde SOLO JSON.", GM.PROMPT_VIDEO, 4000,
+                                             ruta, self._estado, self.peticiones)
+                    mapa["visto_por"] = quien
+                else:                                    # videos de más de 25 min: por partes (con Gemini Flash)
+                    d = GM.analizar_video(ruta, self._estado)
+                    mapa["visto_por"] = "Gemini (por partes)"
+            except CB.SinCuota as e:
+                mapa["avisos"].append(f"ningún modelo que ve video tiene cuota ahora: {str(e)[:200]}")
             except Exception as e:  # noqa: BLE001
-                mapa["avisos"].append(f"Gemini no pudo ver el video: {str(e)[:160]}")
-        else:
+                mapa["avisos"].append(f"no pude ver el video: {str(e)[:160]}")
+        elif d is None:
             mapa["avisos"].append("no hay GEMINI_API_KEY: no sé qué pasa en la imagen, solo audio y escenas")
+        if d:
+            hay_voz = d.get("hay_voz", hay_voz) is not False and inf["audio"]
+            mapa.update({k: d.get(k) for k in ("tipo", "juego", "ambiente", "resumen", "hay_voz", "idioma",
+                                               "mejor_gancho", "titulo", "musica_sugerida")})
+            mapa["momentos"] = [{"inicio": round(float(m.get("inicio", 0)), 1),
+                                 "fin": round(float(m.get("fin", 0)), 1), "que_pasa": m.get("que_pasa"),
+                                 "intensidad": m.get("intensidad"), "tipo": m.get("tipo"),
+                                 "emocion": m.get("emocion")} for m in (d.get("momentos") or [])][:30]
+            mapa["aburrido"] = d.get("aburrido") or []
         # 2) cambios de escena (dónde cambia el plano)
         if dur <= 1200:
             self._estado("Buscando los cambios de escena…")
@@ -388,8 +352,10 @@ class AgenteEditor:
                 campos["en"] = float(inicio)
             if fin is not None:
                 campos["dur"] = float(fin) - float(campos.get("en", t["en"]))
+            antes = dict(t)
             p.editar(id, **campos)
-            return {"id": id, "texto": p.buscar(id)[2]}
+            despues = p.buscar(id)[2]
+            return {"id": id, "texto": despues, "cambios": _diferencias(antes, despues)}
         if not texto:
             raise ErrorEdicion("falta el texto")
         ini = float(inicio or 0.0)
@@ -415,12 +381,16 @@ class AgenteEditor:
             if not p.pistas["musica"]:
                 raise ErrorEdicion("no hay música puesta: primero usa poner_musica")
             m = p.pistas["musica"][0]
+            from tools import ritmos
+            if Path(m["ruta"]).resolve().parent == Path(ritmos.CACHE).resolve():
+                raise ErrorEdicion("la música es un beat instrumental generado por mí: no tiene letra que poner. "
+                                   "Si quieres letra, pon una canción con voz (archivo en tu PC)")
             self._estado("Escuchando la letra de la canción…")
             palabras = ED.transcribir(m["ruta"], self._estado, idioma)
             for f in _frases(palabras, n):
                 en = m["en"] + (f["t0"] - m["desde"])
                 if m["en"] <= en < m["en"] + m["dur"]:
-                    frases.append({"texto": f["texto"], "en": en, "dur": max(0.3, f["t1"] - f["t0"])})
+                    frases.append({"texto": f["texto"], "en": en, "dur": _dur_frase(f["texto"], f["t1"] - f["t0"])})
         else:
             hechos = set()
             for c in p.pistas["video"]:
@@ -438,7 +408,7 @@ class AgenteEditor:
                         fin = p.fuente_a_linea(c["medio"], f["t1"])
                         fin = [x for x in fin if x > en]
                         dur = (min(fin) - en) if fin else (f["t1"] - f["t0"])
-                        frases.append({"texto": f["texto"], "en": en, "dur": max(0.3, dur)})
+                        frases.append({"texto": f["texto"], "en": en, "dur": _dur_frase(f["texto"], dur)})
         if not frases:
             raise ErrorEdicion("no se entendió ninguna palabra en lo que queda del video" +
                                (f" ({'; '.join(avisos)})" if avisos else ""))
@@ -540,11 +510,15 @@ class AgenteEditor:
         if not isinstance(campos, dict) or not campos:
             raise ErrorEdicion("campos tiene que ser un objeto con lo que quieres cambiar")
         p = self._p()
+        antes = dict(p.buscar(id)[2])
         p.editar(id, **campos)
-        return {"elemento": p.buscar(id)[2], "duracion_total": round(p.duracion(), 2)}
+        despues = p.buscar(id)[2]
+        return {"elemento": despues, "cambios": _diferencias(antes, despues), "duracion_total": round(p.duracion(), 2)}
 
     def h_quitar_elemento(self, id):  # noqa: A002
-        return {"quitado": id, "pista": self._p().quitar(id)}
+        _pista, _i, el = self._p().buscar(id)
+        que = _que_es(_pista, el)
+        return {"quitado": id, "pista": self._p().quitar(id), "que": que}
 
     def h_formato(self, formato=None, relleno=None):
         p = self._p()
@@ -561,43 +535,6 @@ class AgenteEditor:
         r = MR.preview(p, lambda x: self._estado(f"Armando el preview… {int(x * 100)}%"))
         self._video_turno = r["ruta"]
         return {"ruta": r["ruta"], "duracion": r["duracion"], "tardo_segundos": r["segundos_render"]}
-
-    def h_revisar_preview(self):
-        p = self._p()
-        ruta = p.carpeta / "preview.mp4"
-        if not ruta.is_file():
-            raise ErrorEdicion("no hay preview todavía: llama primero a preview")
-        if ruta.stat().st_mtime < p.ruta.stat().st_mtime - 1:
-            raise ErrorEdicion("el preview es más viejo que los últimos cambios: vuelve a llamar a preview")
-        problemas = []
-        # comprobaciones locales (siempre)
-        pico = _pico_db(ruta)
-        if pico is not None and pico > -1.0:
-            problemas.append({"segundo": None, "tipo": "audio_satura",
-                              "detalle": f"el pico de audio llega a {pico:.1f} dB (máximo recomendado -1 dB)"})
-        for t in p.pistas["texto"]:
-            n = len(t["texto"].split())
-            if t["dur"] < max(0.3 * n, 0.3 if n == 1 else 1.0):
-                problemas.append({"segundo": t["en"], "tipo": "texto_ilegible",
-                                  "detalle": f"«{t['texto']}» dura {t['dur']:.1f}s, muy poco para leerlo"})
-        r = {"pico_audio_db": pico, "problemas": problemas}
-        # Gemini mira y escucha el preview
-        from tools import revisor
-        if revisor.disponible():
-            self._estado("Luna está revisando su propio preview…")
-            try:
-                rev = revisor.revisar(str(ruta), self._estado)
-                if rev:
-                    r["nota"] = rev["nota"]
-                    r["resumen"] = rev["resumen"]
-                    problemas.extend(rev["problemas"])
-                else:
-                    r["revision_visual"] = "Gemini no devolvió una revisión válida"
-            except Exception as e:  # noqa: BLE001
-                r["revision_visual"] = f"no se pudo hacer: {str(e)[:160]}"
-        else:
-            r["revision_visual"] = "no disponible (falta GEMINI_API_KEY): solo se revisó audio y textos"
-        return r
 
     def h_render_final(self, nombre=None):
         from tools import motor_render as MR
@@ -664,256 +601,609 @@ class AgenteEditor:
                 "falta": "aplica tú lo demás (textos, efectos, música, ritmo) con las herramientas"}
 
     # ------------------------------------------------------------------ ejecutar herramienta
-    def ejecutar(self, nombre, argumentos):
-        """-> dict resultado ({"ok": ...}). Nunca lanza."""
+    def ejecutar(self, nombre, args):
+        """-> dict resultado ({"ok": ...}). Nunca lanza. args = dict."""
         f = getattr(self, f"h_{nombre}", None)
         if f is None:
             res = {"ok": False, "error": f"la herramienta «{nombre}» no existe"}
         else:
             try:
-                args = json.loads(argumentos or "{}") if isinstance(argumentos, str) else (argumentos or {})
                 if not isinstance(args, dict):
-                    raise ErrorEdicion("los argumentos tienen que ser un objeto JSON")
-                out = f(**args)
+                    raise ErrorEdicion("los parámetros tienen que ser un objeto")
+                out = f(**{k: v for k, v in args.items() if v is not None})
                 res = {"ok": True, **(out if isinstance(out, dict) else {"resultado": out})}
-            except json.JSONDecodeError:
-                res = {"ok": False, "error": "los argumentos no son JSON válido"}
             except TypeError as e:
                 res = {"ok": False, "error": f"parámetros incorrectos: {e}"}
             except ErrorEdicion as e:
                 res = {"ok": False, "error": str(e)}
+            except CB.SinCuota:
+                raise
             except Exception as e:  # noqa: BLE001
                 res = {"ok": False, "error": f"falló por dentro ({e.__class__.__name__}: {str(e)[:200]})"}
-                _log(f"{nombre} {argumentos}\n{traceback.format_exc()}")
+                _log(f"{nombre} {args}\n{traceback.format_exc()}")
         self._turno.append((nombre, res["ok"], res.get("error")))
-        _log(f"herramienta {nombre} {str(argumentos)[:300]} -> {'ok' if res['ok'] else res.get('error')}")
+        if res["ok"]:
+            self._hechos.append((nombre, dict(args), res))
+        _log(f"herramienta {nombre} {_json(args)[:300]} -> {'ok' if res['ok'] else res.get('error')}")
         return res
 
-    # ------------------------------------------------------------------ conversación
-    def _sistema(self):
-        estado = self.proyecto.resumen() if self.proyecto else "No hay proyecto abierto todavía."
-        adj = "\n".join(f"- {a}" for a in self.adjuntos[-10:]) or "- (ninguno)"
-        return (self.prompt + "\n" + CONTEXTO_APP + f"\n## ESTADO ACTUAL\nArchivos del usuario:\n{adj}\n\n{estado}\n")
+    # ------------------------------------------------------------------ IA (cada llamada se cuenta)
+    def _ia(self, sistema, usuario, max_tokens, video=None):
+        d, quien = CB.pedir_json(sistema, usuario, max_tokens, video, self._estado, self.peticiones)
+        self.cerebro = quien
+        _log(f"IA {quien}: {_json(d)[:600]}")
+        return d
 
-    def _recortar_memoria(self):
-        if len(self.mensajes) <= MAX_MENSAJES:
-            return
-        corte = len(self.mensajes) - MAX_MENSAJES
-        while corte < len(self.mensajes) and self.mensajes[corte]["role"] != "user":
-            corte += 1
-        self.mensajes = self.mensajes[corte:]
+    def _mapa_prompt(self, ruta, mapa):
+        """El mapa del video recortado para que quepa (momentos, escenas, picos, frases)."""
+        m = {k: mapa.get(k) for k in ("duracion", "orientacion", "tipo", "juego", "ambiente", "resumen", "hay_voz",
+                                      "mejor_gancho") if mapa.get(k) not in (None, "")}
+        m["momentos"] = [{"de": x["inicio"], "a": x["fin"], "que": x.get("que_pasa"), "intensidad": x.get("intensidad")}
+                         for x in sorted(mapa.get("momentos") or [], key=lambda x: -(x.get("intensidad") or 0))][:12]
+        m["aburrido_o_negro"] = (mapa.get("aburrido") or [])[:10]
+        m["cambios_de_escena"] = (mapa.get("cambios_de_escena") or [])[:40]
+        m["picos_de_volumen"] = [p["segundo"] for p in (mapa.get("picos_de_volumen") or [])][:12]
+        m["frases"] = [f"{f['inicio']}-{f['fin']}: {f['texto']}" for f in (mapa.get("frases") or [])]
+        if mapa.get("avisos"):
+            m["avisos"] = mapa["avisos"]
+        txt = _json(m)
+        while len(txt) > MAX_CHARS_MAPA and (m["frases"] or m["cambios_de_escena"]):
+            if m["frases"]:
+                m["frases"] = m["frases"][:max(0, len(m["frases"]) * 2 // 3)]
+            else:
+                m["cambios_de_escena"] = m["cambios_de_escena"][: len(m["cambios_de_escena"]) // 2]
+            txt = _json(m)
+        return txt
 
-    # ------------------------------------------------------------------ cerebros: Gemini (principal) y Groq (respaldo)
-    def _a_gemini(self):
-        """Conversación (formato OpenAI) -> contents de Gemini. Las llamadas que hizo Gemini se devuelven con sus
-        partes originales (llevan la thoughtSignature obligatoria); las que hizo Groq llevan la firma comodín."""
-        contents, nombres = [], {}
-        for m in self.mensajes:
-            if m["role"] == "user":
-                contents.append({"role": "user", "parts": [{"text": m["content"] or "(vacío)"}]})
-            elif m["role"] == "assistant":
-                for c in m.get("tool_calls") or []:
-                    nombres[c["id"]] = c["function"]["name"]
-                if m.get("_gemini_parts"):
-                    partes = m["_gemini_parts"]
-                else:
-                    partes = [{"text": m["content"]}] if m.get("content") else []
-                    for c in m.get("tool_calls") or []:
-                        try:
-                            args = json.loads(c["function"]["arguments"] or "{}")
-                        except json.JSONDecodeError:
-                            args = {}
-                        partes.append({"functionCall": {"name": c["function"]["name"], "args": args},
-                                       "thoughtSignature": FIRMA_COMODIN})
-                if partes:
-                    contents.append({"role": "model", "parts": partes})
-            elif m["role"] == "tool":
-                try:
-                    resp = json.loads(m["content"])
-                except json.JSONDecodeError:
-                    resp = {"texto": m["content"]}
-                parte = {"functionResponse": {"name": nombres.get(m["tool_call_id"], "herramienta"),
-                                              "response": resp if isinstance(resp, dict) else {"resultado": resp}}}
-                if not m["tool_call_id"].startswith("loc_"):
-                    parte["functionResponse"]["id"] = m["tool_call_id"]
-                if contents and contents[-1]["role"] == "user" and "functionResponse" in contents[-1]["parts"][0]:
-                    contents[-1]["parts"].append(parte)          # varias respuestas seguidas van juntas
-                else:
-                    contents.append({"role": "user", "parts": [parte]})
-        return contents
-
-    def _gemini_una_vez(self):
-        """-> (texto, [(id, nombre, args_json)], partes_crudas). Lanza _ErrorCerebro con .reintentable / .espera."""
-        import requests
-        from tools import gemini as GM
-        cuerpo = {"systemInstruction": {"parts": [{"text": self._sistema()}]},
-                  "contents": self._a_gemini(),
-                  "tools": [{"functionDeclarations": [h["function"] for h in HERRAMIENTAS]}],
-                  "generationConfig": {"temperature": 0.4, "maxOutputTokens": 16384}}
-        try:
-            r = requests.post(f"{GM.BASE}/v1beta/models/{GM._modelo()}:generateContent",
-                              headers={"x-goog-api-key": GM._clave()}, json=cuerpo, timeout=180)
-        except requests.RequestException as e:
-            raise _ErrorCerebro(f"sin conexión ({e.__class__.__name__})", True, 5) from None
-        if r.status_code != 200:
-            try:
-                err = r.json().get("error", {})
-            except ValueError:
-                err = {}
-            msg = str(err.get("message") or r.text)[:220]
-            if r.status_code == 429:
-                diario = "perday" in r.text.lower().replace("_", "").replace(" ", "")
-                espera = 20.0
-                for det in err.get("details") or []:
-                    m = re.match(r"([\d.]+)s", str(det.get("retryDelay", "")))
-                    if m:
-                        espera = float(m.group(1))
-                if diario:
-                    raise _ErrorCerebro("se acabó la cuota GRATIS DE HOY de Gemini (se renueva a medianoche, hora "
-                                        "del Pacífico)", False)
-                raise _ErrorCerebro(f"límite por minuto de Gemini ({msg[:120]})", True, min(60.0, espera + 1))
-            if r.status_code in (500, 502, 503, 504):
-                raise _ErrorCerebro(f"Gemini está saturado ({r.status_code})", True, 8)
-            raise _ErrorCerebro(f"Gemini rechazó el pedido ({r.status_code}: {msg})", False)
-        d = r.json()
-        self.modelo_real = d.get("modelVersion") or GM._modelo()
-        cand = (d.get("candidates") or [{}])[0]
-        partes = (cand.get("content") or {}).get("parts") or []
-        if not partes:
-            fin = cand.get("finishReason") or (d.get("promptFeedback") or {}).get("blockReason") or "sin respuesta"
-            raise _ErrorCerebro(f"Gemini no respondió ({fin})", fin in ("MALFORMED_FUNCTION_CALL", "OTHER",
-                                                                         "sin respuesta"), 2)
-        texto = "".join(p.get("text", "") for p in partes if not p.get("thought")).strip()
-        llamadas = []
-        for p in partes:
-            fc = p.get("functionCall")
-            if fc:
-                llamadas.append((fc.get("id") or f"loc_{len(self.mensajes)}_{len(llamadas)}", fc["name"],
-                                 _json(fc.get("args") or {})))
-        return texto, llamadas, partes
-
-    def _groq_una_vez(self):
-        if not self.cliente:
-            raise _ErrorCerebro("no hay GROQ_API_KEY", False)
-        limpios = [{k: v for k, v in m.items() if not k.startswith("_")} for m in self.mensajes]
-        try:
-            r = self.cliente.chat.completions.create(
-                model=self.modelo, messages=[{"role": "system", "content": self._sistema()}] + limpios,
-                tools=HERRAMIENTAS, tool_choice="auto", temperature=0.4, max_tokens=4096, reasoning_effort="medium")
-        except Exception as e:  # noqa: BLE001
-            txt = str(e).lower()
-            if "tokens per minute" in txt or "request too large" in txt:
-                raise _ErrorCerebro("el pedido es más grande que lo que tu cuenta de Groq deja mandar por minuto "
-                                    "(8.000 tokens)", False) from None
-            if "per day" in txt:
-                raise _ErrorCerebro("se acabaron las peticiones de hoy en Groq", False) from None
-            if "rate" in txt or "429" in txt or "503" in txt or "tool_use_failed" in txt or "timeout" in txt:
-                raise _ErrorCerebro(f"Groq ocupado ({str(e)[:100]})", True, 5) from None
-            raise _ErrorCerebro(f"Groq falló ({e.__class__.__name__}: {str(e)[:160]})", False) from None
-        msg = r.choices[0].message
-        self.modelo_real = self.modelo
-        llamadas = [(c.id, c.function.name, c.function.arguments or "{}") for c in (msg.tool_calls or [])]
-        return (msg.content or "").strip(), llamadas, None
-
-    def _llamar(self):
-        """Gemini con reintentos y espera; si sigue fallando, Groq; si ambos fallan, RuntimeError claro."""
-        errores = []
-        for nombre, funcion, intentos in (("Gemini", self._gemini_una_vez, ESPERAS_GEMINI),
-                                          ("Groq", self._groq_una_vez, ESPERAS_GROQ)):
-            if nombre == "Gemini":
-                from tools import gemini as GM
-                if not GM.disponible():
-                    errores.append("Gemini: no hay GEMINI_API_KEY en el .env")
-                    continue
-            for i, espera_base in enumerate(intentos):
-                try:
-                    out = funcion()
-                    if self.cerebro != nombre:
-                        _log(f"cerebro: {nombre} ({self.modelo_real})")
-                    self.cerebro = nombre
-                    if errores:
-                        self._avisos_cerebro.append(f"{'; '.join(errores)} → seguí con {nombre}")
-                    return out
-                except _ErrorCerebro as e:
-                    _log(f"{nombre} intento {i + 1}: {e}")
-                    if not e.reintentable or i == len(intentos) - 1:
-                        errores.append(f"{nombre}: {e}")
-                        break
-                    espera = max(espera_base, e.espera or 0)
-                    self._estado(f"{nombre} está ocupado; reintento en {espera:.0f} s…")
-                    time.sleep(espera)
-        raise RuntimeError("ni Gemini ni Groq me respondieron. " + " | ".join(errores))
-
+    # ------------------------------------------------------------------ flujo de un pedido
     def responder(self, texto, archivos=()):
-        self._turno, self._video_turno, self._avisos_cerebro = [], None, []
+        self._turno, self._video_turno, self.peticiones = [], None, []
+        self.revision, self.notas, self._pedido = None, [], texto
+        self._hechos, self._inicio_revision = [], None
         nuevos = [str(Path(a).resolve()) for a in (archivos or []) if Path(a).is_file()]
+        videos_nuevos = [a for a in nuevos if a.lower().endswith(EXT_VIDEO)]
         for a in nuevos:
             if a not in self.adjuntos:
                 self.adjuntos.append(a)
-        contenido = texto or "(sin texto)"
-        if nuevos:
-            contenido += "\n\n[Archivos que adjuntó ahora: " + "; ".join(nuevos) + "]"
-        self.mensajes.append({"role": "user", "content": contenido})
-        final = ""
+        x = _n(texto)
+        respuesta, pregunta = "", ""
         try:
-            for _ronda in range(MAX_RONDAS):
-                texto_ia, llamadas, partes = self._llamar()
-                if not llamadas:
-                    final = texto_ia
-                    self.mensajes.append({"role": "assistant", "content": final})
-                    break
-                m = {"role": "assistant", "content": texto_ia, "tool_calls": [
-                    {"id": cid, "type": "function", "function": {"name": n, "arguments": a}}
-                    for cid, n, a in llamadas]}
-                if partes is not None:
-                    m["_gemini_parts"] = partes
-                self.mensajes.append(m)
-                for cid, n, a in llamadas:
-                    self._estado(f"Luna: {n.replace('_', ' ')}…")
-                    res = self.ejecutar(n, a)
-                    txt = _json(res)
-                    if len(txt) > MAX_RESULTADO:
-                        txt = _json({"ok": res["ok"], "recortado": txt[:MAX_RESULTADO]})
-                    self.mensajes.append({"role": "tool", "tool_call_id": cid, "content": txt})
+            if self.proyecto is not None and not videos_nuevos and self._local(x):
+                respuesta = self._respuesta_local
+            elif videos_nuevos or self.proyecto is None:
+                respuesta, pregunta = self._planificar(texto, videos_nuevos or self._videos())
             else:
-                final = ("Me enredé haciendo demasiados pasos y paré para no dañar nada. Dime qué parte quieres "
-                         "que haga primero.")
-                self.mensajes.append({"role": "assistant", "content": final})
-        except RuntimeError as e:
-            hechos = [n for n, ok, _e in self._turno if ok]
-            final = (f"No pude terminar: {e}." +
-                     (f" Alcancé a hacer: {', '.join(n.replace('_', ' ') for n in hechos)} (quedó guardado en el "
-                      f"proyecto)." if hechos else " No cambié nada.") + " Inténtalo de nuevo en un rato.")
-            # que la conversación no quede con llamadas sin respuesta
-            while self.mensajes and self.mensajes[-1]["role"] == "assistant" and self.mensajes[-1].get("tool_calls"):
-                self.mensajes.pop()
-        self._recortar_memoria()
+                respuesta, rehacer = self._corregir(texto)
+                if rehacer:
+                    respuesta, pregunta = self._planificar(texto, self._videos())
+        except CB.SinCuota as e:
+            respuesta = CB.mensaje_sin_cuota(e)
+        except ErrorEdicion as e:
+            respuesta = f"No pude: {e}"
+        return self._componer(respuesta, pregunta)
+
+    def _videos(self):
+        vids = [a for a in self.adjuntos if a.lower().endswith(EXT_VIDEO)]
+        if not vids:
+            raise ErrorEdicion("mándame el video que quieres editar (con el clip 📎)")
+        return vids[-3:]
+
+    # ---- 0 peticiones: lo que el código entiende solo
+    LOCAL = [
+        (r"\b(render final|haz el render|renderiza|exporta|me gusta haz|calidad completa|version final)\b", "render"),
+        (r"\b(deshaz|deshacer|deshace|vuelve como estaba|como estaba antes)\b", "deshacer"),
+        (r"\b(revisa|revisalo|revisate)\b", "revisar"),
+        (r"\b(muestrame|ensename|ver el preview|ver preview|como va)\b", "preview"),
+        (r"\bguarda(lo)? (el|este|mi)? ?estilo\b", "guardar_estilo"),
+    ]
+
+    def _local(self, x):
+        for patron, accion in self.LOCAL:
+            if re.search(patron, x):
+                break
+        else:
+            return False
+        if accion == "render":
+            r = self.ejecutar("render_final", {})
+            self._respuesta_local = (f"¡Listo! Lo renderizé en calidad completa ({r['tamano']}, {r['duracion']} s)."
+                                     if r["ok"] else "No pude hacer el render final.")
+        elif accion == "deshacer":
+            r = self.ejecutar("deshacer", {})
+            if r["ok"]:
+                self.ejecutar("preview", {})
+            self._respuesta_local = f"Deshice: {r['deshecho']}." if r["ok"] else "No pude deshacer."
+        elif accion == "revisar":
+            self._revisar()
+            self._respuesta_local = "Me revisé el preview."
+        elif accion == "preview":
+            r = self.ejecutar("preview", {})
+            self._respuesta_local = "Aquí va el preview." if r["ok"] else "No pude armar el preview."
+        else:
+            m = re.search(r"estilo (?:como |llamado )?(.+)$", x)
+            nombre = (m.group(1) if m else "mi estilo").strip() or "mi estilo"
+            r = self.ejecutar("guardar_estilo", {"nombre": nombre})
+            self._respuesta_local = f"Guardé este estilo como «{nombre}»." if r["ok"] else "No pude guardar el estilo."
+        return True
+
+    # ---- edit completo: 1 petición (+ análisis si el video es nuevo, + 1 revisión)
+    def _planificar(self, pedido, videos):
+        mapas = []
+        for v in videos:
+            r = self.ejecutar("analizar_video", {"archivo": v})
+            if not r["ok"]:
+                raise ErrorEdicion(f"no pude analizar «{Path(v).name}»: {r['error']}")
+            mapas.append((v, r))
+        m0 = mapas[0][1]
+        partes = PL.elegir(m0.get("tipo"), m0.get("juego"), m0.get("ambiente"), pedido)
+        estilo = ""
+        if re.search(r"\b(como (el|la) (anterior|otr[oa]|ultim[oa])|como siempre|mi estilo)\b", _n(pedido)):
+            try:
+                estilo = "\nESTILO GUARDADO DEL USUARIO (síguelo): " + _json(self.h_cargar_estilo(None)["receta"])
+            except ErrorEdicion:
+                estilo = ""
+        lista = "\n".join(f"{i + 1}. «{Path(v).name}»: {self._mapa_prompt(v, m)}" for i, (v, m) in enumerate(mapas))
+        usuario = (f"PEDIDO DEL USUARIO: {pedido}\n\nVIDEOS (mapa de cada uno):\n{lista}{estilo}\n\n"
+                   f"Partes del estilo aplicadas: {', '.join(partes)}. Devuelve el JSON del plan.")
+        self._estado("Luna está planeando el edit…")
+        plan = self._ia(PL.componer(partes) + "\n" + CONTRATO_PLAN, usuario, 3500)
+        self._aplicar_plan(plan, [v for v, _m in mapas])
+        if any(n == "agregar_clips" and ok for n, ok, _e in self._turno):
+            if self.ejecutar("preview", {})["ok"]:
+                self._revisar()
+        return "", str(plan.get("pregunta") or "")
+
+    def _aplicar_plan(self, plan, videos):
+        if not isinstance(plan.get("clips"), list) or not plan["clips"]:
+            raise ErrorEdicion("la IA no devolvió ningún clip en el plan")
+        self.ejecutar("nuevo_proyecto", {"formato": plan.get("formato") if plan.get("formato") in FORMATOS else
+                                         "vertical", "relleno": plan.get("relleno") if plan.get("relleno") in
+                                         RELLENOS else "desenfoque", "nombre": _nombre_proyecto(videos[0])})
+        clips = []
+        for c in plan["clips"]:
+            try:
+                i = int(c.get("archivo") or 1) - 1
+            except (TypeError, ValueError):
+                i = 0
+            clips.append({"archivo": videos[max(0, min(len(videos) - 1, i))], "desde": c.get("desde"),
+                          "hasta": c.get("hasta"), "velocidad": c.get("velocidad") or 1})
+        r = self.ejecutar("agregar_clips", {"clips": clips})
+        puestos = list(range(len(clips)))          # índice del plan -> índice real en la línea de tiempo
+        if not r["ok"]:                     # un tramo malo no tumba todo: se meten los buenos uno a uno
+            self._turno.pop()               # (cada clip informa su propio resultado)
+            puestos = []
+            for c in clips:
+                n = len(self.proyecto.pistas["video"])
+                puestos.append(n if self.ejecutar("agregar_clips", {"clips": [c]})["ok"] else None)
+        if self.proyecto is None or not self.proyecto.pistas["video"]:
+            raise ErrorEdicion("no se pudo poner ningún clip del plan")
+        pos = self.proyecto.posiciones()
+        ids = [c["id"] for c, _a, _b in pos]
+
+        def real(k):
+            try:
+                k = int(k or 0)
+            except (TypeError, ValueError):
+                k = 0
+            return puestos[k] if 0 <= k < len(puestos) else None
+
+        def t_linea(item, que):
+            """(clip, en) del plan -> segundo de la línea de tiempo (None si su clip no se pudo poner)."""
+            k = real(item.get("clip", 0))
+            if k is None:
+                self._turno.append((que, False, f"iba en el clip {item.get('clip')} del plan, que no se pudo poner"))
+                return None
+            return round(pos[k][1] + float(item.get("en") or 0.0), 3)
+        for t in plan.get("transiciones") or []:
+            k = real(t.get("despues_de_clip", 0))
+            if k is not None and 0 <= k < len(ids) - 1:
+                self.ejecutar("transicion", {"id": ids[k], "tipo": t.get("tipo", "fundido"), "dur": t.get("dur", 0.4)})
+        mu = plan.get("musica")
+        if isinstance(mu, dict) and (mu.get("genero") or mu.get("consulta") or mu.get("archivo")):
+            args = {k: mu.get(k) for k in ("genero", "consulta", "archivo", "volumen", "ducking")}
+            if mu.get("drop_en_clip") is not None:
+                args["alinear_drop_a_segundo"] = t_linea({"clip": mu["drop_en_clip"], "en": 0}, "poner_musica")
+            r = self.ejecutar("poner_musica", args)
+            if not r["ok"] and not args.get("genero") and not _nombro_cancion(self._pedido):
+                self._turno.pop()                    # la IA inventó la búsqueda: se usa un género generado
+                args.update(consulta=None, archivo=None, genero=_genero_por_defecto(plan, self._pedido))
+                if self.ejecutar("poner_musica", args)["ok"]:
+                    self.notas.append(f"no encontré «{mu.get('consulta') or mu.get('archivo')}» en tu PC, así que "
+                                      f"generé una pista {args['genero']} sin derechos")
+        for t in plan.get("textos") or []:
+            ini = t_linea(t, "agregar_texto")
+            if ini is None:
+                continue
+            self.ejecutar("agregar_texto", {"texto": t.get("texto"), "inicio": ini,
+                                            "fin": ini + float(t.get("dur") or 2.0),
+                                            **{k: t.get(k) for k in ("posicion", "tamano", "color", "fuente")}})
+        for e in plan.get("efectos") or []:
+            ini = t_linea(e, "efecto")
+            if ini is None:
+                continue
+            self.ejecutar("efecto", {"tipo": e.get("tipo"), "inicio": ini, "dur": e.get("dur"),
+                                     "intensidad": e.get("intensidad", 1.0)})
+        sub = plan.get("subtitulos")
+        if isinstance(sub, dict) and sub.get("modo"):
+            self.ejecutar("subtitulos", {k: sub.get(k) for k in ("modo", "palabras_por_frase", "posicion", "tamano",
+                                                                 "color", "fuente")})
+        # la cámara lenta va al final: alarga el video y corre lo de después
+        lentas = [(t_linea(c, "velocidad"), c) for c in plan.get("camara_lenta") or []]
+        for ini, c in sorted([x for x in lentas if x[0] is not None], key=lambda x: -x[0]):
+            self.ejecutar("velocidad", {"inicio": ini, "fin": ini + float(c.get("dur") or 1.0),
+                                        "factor": c.get("factor", 0.5)})
+
+    # ---- corrección puntual: 1 petición con prompt mínimo
+    def _corregir(self, pedido):
+        p = self._p()
+        extra = ""
+        if re.search(r"cuando (dice|grita|habla)|\"|«|'", pedido):
+            frases = []
+            for m in self.mapas.values():
+                frases += [f"{f['inicio']}-{f['fin']}: {f['texto']}" for f in (m.get("frases") or [])][:60]
+            if frases:
+                extra = "\nLO QUE DICEN (segundos del video ORIGINAL; el proyecto dice qué tramo del original usa " \
+                        "cada clip):\n" + "\n".join(frases)
+        usuario = f"PROYECTO ACTUAL:\n{p.resumen(detalle=True)}{extra}\n\nPEDIDO: {pedido}"
+        self._estado("Luna está entendiendo el cambio…")
+        d = self._ia(SISTEMA_CORRECCION, usuario, 1500)
+        ops = d.get("ops") or []
+        if any(isinstance(o, dict) and o.get("op") == "rehacer_todo" for o in ops):
+            return "", True
+        if ops and self._aplicar_ops(ops):          # preview solo si de verdad cambió algo
+            self.ejecutar("preview", {})
+        elif not ops:
+            self.notas.append("no cambié nada del proyecto")
+            return str(d.get("respuesta") or ""), False       # sin cambios: es charla, no una promesa
+        return "", False
+
+    def _aplicar_ops(self, ops, revision=False):
+        """-> cuántas ops salieron bien. revision=True: la autorrevisión no puede borrar textos (confunde los
+        textos quemados del video original con los del proyecto) y lo deja como nota."""
+        bien = 0
+        pone_musica = any(isinstance(o, dict) and (o.get("consulta") or o.get("genero") or o.get("archivo"))
+                          for o in ops)
+        for o in ops[:12]:
+            if not isinstance(o, dict):
+                continue
+            if "op" not in o and len(o) == 1:          # formatos que a veces devuelve la IA:
+                k, v = next(iter(o.items()))
+                o = {"op": k, **v} if isinstance(v, dict) else {"op": k, "id": v}   # {"efecto": {...}} / {"quitar": id}
+            if "op" not in o and "id" in o and isinstance(o.get("campos"), dict):
+                o = {"op": "editar", **o}
+            op = str(o.get("op") or "").strip().lower()
+            op = {"agregar_texto": "texto", "editar_elemento": "editar", "quitar_elemento": "quitar",
+                  "poner_musica": "musica", "transición": "transicion"}.get(op, op)
+            a = {k: v for k, v in o.items() if k != "op"}
+            antes = len(self._hechos)
+            if op == "musica" and a.get("quitar") and pone_musica:
+                continue          # «quitar + poner otra»: poner_musica ya reemplaza; si la nueva falla, queda la de antes
+            if revision and op == "quitar":
+                try:
+                    pista, _i, el = self.proyecto.buscar(a.get("id"))
+                except (ErrorEdicion, AttributeError):
+                    pista, el = None, None
+                if pista == "texto":
+                    self.notas.append(f"en la revisión pensé en quitar el texto «{el.get('texto')}», pero lo dejé: "
+                                      "dímelo tú si sobra")
+                    continue
+            if op == "editar":
+                self.ejecutar("editar_elemento", {"id": a.get("id"), "campos": a.get("campos") or {}})
+            elif op == "quitar":
+                self.ejecutar("quitar_elemento", {"id": a.get("id")})
+            elif op == "texto":
+                self.ejecutar("agregar_texto", a)
+            elif op == "efecto":
+                self.ejecutar("efecto", a)
+            elif op == "transicion":
+                self.ejecutar("transicion", a)
+            elif op == "cortar":
+                self.ejecutar("cortar", a)
+            elif op == "velocidad":
+                self.ejecutar("velocidad", a)
+            elif op == "musica":
+                self.ejecutar("poner_musica", a)
+            elif op == "subtitulos":
+                self.ejecutar("subtitulos", a)
+            elif op == "formato":
+                self.ejecutar("formato", a)
+            else:
+                self._turno.append((str(op), False, f"la IA pidió una operación que no existe («{op}»)"))
+            bien += sum(1 for n2, a2, r2 in self._hechos[antes:] if _cambio_algo(n2, a2, r2))
+        return bien
+
+    # ---- revisión del preview: 1 petición con video (solo modelos Gemini)
+    def _revisar(self):
+        p = self._p()
+        ruta = p.carpeta / "preview.mp4"
+        local = self._chequeos_locales(ruta)
+        self.revision = {"locales": local}
+        try:
+            d = self._ia(SISTEMA_REVISION, f"PROYECTO (ids y segundos):\n{p.resumen(detalle=True)}\n\nMira el preview.",
+                         1500, video=str(ruta))
+        except CB.SinCuota as e:
+            self.revision["no_hecha"] = f"no pude revisar el preview con mis ojos: {str(e)[:220]}"
+            return
+        self.revision.update(nota=d.get("nota"), resumen=d.get("resumen"), problemas=d.get("problemas") or [])
+        ops = [o for o in (d.get("ops") or []) if isinstance(o, dict)][:5]
+        if ops:
+            self._inicio_revision = len(self._hechos)
+            arregladas = self._aplicar_ops(ops, revision=True)
+            self.revision["corregidas"] = arregladas
+            if arregladas:
+                self.ejecutar("preview", {})
+
+    def _chequeos_locales(self, ruta):
+        p = self._p()
+        out = []
+        pico = _pico_db(ruta) if Path(ruta).is_file() else None
+        if pico is not None and pico > -1.0:
+            out.append(f"el audio llega a {pico:.1f} dB (máximo -1)")
+        for t in p.pistas["texto"]:
+            n = len(t["texto"].split())
+            if t["dur"] < max(0.3 * n, 0.3 if n == 1 else 1.0):
+                out.append(f"«{t['texto']}» dura {t['dur']:.1f} s, poco para leerlo")
+        return out
+
+    # ---- la respuesta que ve el usuario
+    def _componer(self, respuesta, pregunta):
         fallos = self._fallos_sin_resolver()
-        if self._avisos_cerebro and not final.startswith("No pude terminar"):
-            final += "\n\n(Nota: " + self._avisos_cerebro[0] + ".)"
+        lineas = [respuesta.strip()] if respuesta.strip() else []
+        corte = self._inicio_revision if self._inicio_revision is not None else len(self._hechos)
+        hecho_txt = _describir(self._hechos[:corte])
+        if hecho_txt:
+            algo = any(_cambio_algo(n, a, r) for n, a, r in self._hechos[:corte] if n not in NO_SE_DESCRIBEN)
+            lineas.append(("Esto es lo que hice:\n" if algo else "") + "\n".join(f"• {x}" for x in hecho_txt))
+        hechos = [n for n, ok, _e in self._turno if ok and n not in ("analizar_video", "nuevo_proyecto", "preview",
+                                                                       "ver_proyecto")]
+        sin_hacer = bool(self._turno and not hechos and fallos and not self._video_turno)
+        if self.proyecto is not None and self._video_turno and self._video_turno.endswith("preview.mp4"):
+            lineas.append(f"Preview listo: {self.proyecto.duracion():.1f} s.")
+        rv = self.revision or {}
+        if rv.get("nota") is not None:
+            txt = f"Me revisé: {rv['nota']}/10. {rv.get('resumen') or ''}".strip()
+            corr = _describir(self._hechos[corte:])
+            if corr:
+                txt += "\nEn la revisión corregí:\n" + "\n".join(f"• {x}" for x in corr)
+            lineas.append(txt)
+        elif rv.get("no_hecha"):
+            lineas.append("Ojo: " + rv["no_hecha"] + ".")
+        if rv.get("locales"):
+            lineas.append("Revisión automática: " + "; ".join(rv["locales"]) + ".")
+        for n in self.notas:
+            lineas.append(f"(Nota: {n}.)")
         if fallos:
-            final = (final + "\n\n⚠️ Lo que no salió:\n" +
-                     "\n".join(f"• {n.replace('_', ' ')}: {e}" for n, e in fallos)).strip()
+            lineas.append(("⚠️ Pero no pude hacerlo (el proyecto quedó como estaba):\n" if sin_hacer else
+                           "⚠️ Lo que no salió:\n") + "\n".join(f"• {n.replace('_', ' ')}: {e}" for n, e in fallos))
+        if pregunta:
+            lineas.append(pregunta)
+        voz = " ".join(x for x in [respuesta, _voz_resumen(self._hechos, fallos), pregunta] if x)
+        hechas = list(self.peticiones)
+        gastadas = [m for m, ok, _d in hechas if ok]
+        rechazadas = [m for m, ok, _d in hechas if not ok]
+        por_modelo = {}
+        for m in gastadas:
+            por_modelo[CB.nombre(m)] = por_modelo.get(CB.nombre(m), 0) + 1
+        pie = (f"📊 Peticiones a la IA en este pedido: {len(gastadas)}"
+               + (f" ({', '.join(f'{k} x{v}' for k, v in por_modelo.items())})" if por_modelo else "")
+               + (f" · {len(rechazadas)} intento(s) rechazado(s) sin respuesta" if rechazadas else "")
+               + f"\n🔋 Gratis hoy: {cuotas.resumen(CB.modelos())}")
+        lineas.append(pie)
         opciones = []
         if self._video_turno and self._video_turno.endswith("preview.mp4"):
             opciones = [{"texto": "✅ Me gusta, haz el render final", "valor": "Me gusta, haz el render final",
                          "accion": None},
                         {"texto": "↩️ Deshacer el último cambio", "valor": "Deshaz el último cambio", "accion": None}]
-        return {"texto": final or "Listo.", "video": self._video_turno, "opciones": opciones, "fallos": fallos,
-                "cerebro": self.cerebro, "modelo": self.modelo_real}
+        return {"texto": "\n\n".join(lineas), "voz": voz, "video": self._video_turno, "opciones": opciones,
+                "fallos": fallos, "peticiones": hechas, "cerebro": self.cerebro}
 
     def _fallos_sin_resolver(self):
-        """Errores del turno que no se arreglaron después con la misma herramienta."""
-        pendientes = {}
+        """TODOS los errores del turno (sin repetir): en un plan por lotes, que un efecto salga bien no borra que
+        otro falló."""
+        vistos, out = set(), []
         for nombre, ok, err in self._turno:
-            if ok:
-                pendientes.pop(nombre, None)
+            if not ok and (nombre, err) not in vistos:
+                vistos.add((nombre, err))
+                out.append((nombre, err))
+        return out
+
+
+# ---------------------------------------------------------------------------------------- resumen de lo hecho
+# Lo arma el CÓDIGO a partir de lo que de verdad se ejecutó: Luna no puede prometer algo que no hizo.
+NO_SE_DESCRIBEN = ("analizar_video", "preview", "ver_proyecto", "render_final", "deshacer", "guardar_estilo",
+                   "cargar_estilo")
+
+
+def _s(x):
+    try:
+        return f"{float(x):.1f}".rstrip("0").rstrip(".") + " s"
+    except (TypeError, ValueError):
+        return "?"
+
+
+def _que_es(pista, el):
+    if pista == "texto":
+        return f"el texto «{el.get('texto')}»"
+    if pista == "efectos":
+        return f"el efecto {el.get('tipo')} del segundo {_s(el.get('en'))}"
+    if pista == "musica":
+        return f"la música «{Path(el.get('ruta', '')).name}»"
+    if pista == "video":
+        return f"el clip {_s(el.get('desde'))}–{_s(el.get('hasta'))} del original"
+    return f"{pista} {el.get('id')}"
+
+
+def _describir(hechos):
+    """[(herramienta, args, resultado)] -> frases cortas de lo que se hizo de verdad."""
+    out, efectos, trans, tramos = [], [], {}, []
+    for nombre, a, r in hechos:
+        if nombre in NO_SE_DESCRIBEN:
+            continue
+        if nombre == "nuevo_proyecto":
+            out.append(f"Proyecto en formato {r.get('formato')} (relleno {r.get('relleno')}).")
+        elif nombre == "agregar_clips":
+            if not tramos:
+                out.append(None)                   # el lugar de la línea de clips (se llena al final)
+            tramos += [f"{_mmss(c.get('desde', 0))}–{_mmss(c.get('hasta', 0))}" for c in a.get("clips") or []]
+        elif nombre == "transicion":
+            if r.get("tipo") not in (None, "ninguna"):
+                trans[r["tipo"]] = trans.get(r["tipo"], 0) + 1
+        elif nombre == "poner_musica":
+            if r.get("quitadas"):
+                out.append("Quité la música.")
+            elif r.get("cancion"):
+                t = f"Música: {r['cancion']}"
+                if a.get("alinear_drop_a_segundo") is not None and not r.get("aviso"):
+                    t += f", con el drop en el segundo {_s(a['alinear_drop_a_segundo'])}"
+                if a.get("ducking", True):
+                    t += " (baja cuando hablan)"
+                out.append(t + "." + (f" Ojo: {r['aviso']}." if r.get("aviso") else ""))
+        elif nombre == "agregar_texto":
+            if a.get("id"):
+                out.append(_frase_cambios(r.get("texto") or {}, r.get("cambios") or {}, a.get("id")))
             else:
-                pendientes[nombre] = err
-        return list(pendientes.items())
+                estilo = ", ".join(str(a[k]) for k in ("tamano", "color", "fuente") if a.get(k))
+                out.append(f"Texto «{a.get('texto')}» de {_s(a.get('inicio'))} a {_s(a.get('fin'))}"
+                           + (f" ({estilo})" if estilo else "") + ".")
+        elif nombre == "efecto":
+            efectos.append(f"{r.get('tipo')} en {_s(a.get('inicio'))}")
+        elif nombre == "velocidad":
+            f = float(a.get("factor") or 1)
+            out.append(f"{'Cámara lenta' if f < 1 else 'Acelerado'} x{f:g} de {_s(a.get('inicio'))} a "
+                       f"{_s(a.get('fin'))}; el video ahora dura {_s(r.get('duracion_total'))}.")
+        elif nombre == "cortar":
+            modo = a.get("modo")
+            if modo == "quitar":
+                out.append(f"Quité el tramo {_s(a.get('inicio'))}–{_s(a.get('fin'))}; dura {_s(r.get('duracion_total'))}.")
+            elif modo == "quedarse":
+                out.append(f"Me quedé solo con {_s(a.get('inicio'))}–{_s(a.get('fin'))}.")
+            else:
+                out.append(f"Dividí el clip en el segundo {_s(a.get('inicio'))}.")
+        elif nombre == "subtitulos":
+            out.append(f"Subtítulos ({'letra de la canción' if a.get('modo') == 'letra' else 'lo que dicen'}): "
+                       f"{r.get('frases')} frases.")
+        elif nombre == "editar_elemento":
+            out.append(_frase_cambios(r.get("elemento") or {}, r.get("cambios") or {}, a.get("id"),
+                                      a.get("campos") or {}))
+        elif nombre == "quitar_elemento":
+            out.append(f"Quité {r.get('que') or a.get('id')}.")
+        elif nombre == "formato":
+            out.append(f"Formato {r.get('formato')} (relleno {r.get('relleno')}).")
+        elif nombre == "sticker":
+            out.append(f"Sticker «{Path(str(a.get('archivo'))).name}» en {_s(a.get('inicio'))}.")
+        elif nombre == "mover_clip":
+            out.append("Cambié el orden de los clips.")
+        else:
+            out.append(nombre.replace("_", " ") + ".")
+    if tramos:
+        out[out.index(None)] = (f"{len(tramos)} clip{'s' if len(tramos) != 1 else ''} del video original: "
+                                + ", ".join(tramos) + ".")
+    if trans:
+        out.append("Transiciones: " + ", ".join(f"{t}" + (f" ×{n}" if n > 1 else "") for t, n in trans.items()) + ".")
+    if efectos:
+        out.append("Efectos: " + ", ".join(efectos) + ".")
+    return out
+
+
+def _diferencias(antes, despues):
+    """{campo: (antes, después)} solo de lo que de verdad cambió."""
+    out = {}
+    for k in set(antes) | set(despues):
+        if k != "id" and antes.get(k) != despues.get(k):
+            a, d = antes.get(k), despues.get(k)
+            if isinstance(a, float) or isinstance(d, float):
+                try:
+                    if abs(float(a) - float(d)) < 0.005:
+                        continue
+                    a, d = round(float(a), 2), round(float(d), 2)
+                except (TypeError, ValueError):
+                    pass
+            out[k] = (a, d)
+    return out
+
+
+def _cambio_algo(nombre, args, res):
+    if nombre == "editar_elemento" or (nombre == "agregar_texto" and args.get("id")):
+        return bool(res.get("cambios"))
+    return True
+
+
+def _frase_cambios(el, cambios, id_, pedidos=None):
+    nom = f"«{el['texto']}»" if el.get("texto") else f"el elemento {id_}"
+    if not cambios:
+        ya = ", ".join(f"{_campo(k)} {el.get(k, v)}" for k, v in (pedidos or {}).items())
+        return f"{nom[0].upper() + nom[1:]} ya estaba así{f' ({ya})' if ya else ''}: no hubo nada que cambiar."
+    return f"Cambié {nom}: " + ", ".join(f"{_campo(k)} {a} → {d}" for k, (a, d) in cambios.items()) + "."
+
+
+def _campo(k):
+    return {"tamano": "tamaño", "en": "inicio", "dur": "duración", "posicion": "posición"}.get(k, k)
+
+
+def _voz_resumen(hechos, fallos):
+    """Una frase corta para decir en voz alta, también salida de lo ejecutado."""
+    cuenta = {}
+    for nombre, a, r in hechos:
+        if nombre in ("editar_elemento",) or (nombre == "agregar_texto" and a.get("id")):
+            if not r.get("cambios"):
+                continue                                   # no cambió nada: no se cuenta como hecho
+        if nombre not in NO_SE_DESCRIBEN and nombre != "nuevo_proyecto":
+            cuenta[nombre] = cuenta.get(nombre, 0) + 1
+    if not cuenta:
+        return "No pude hacer el cambio." if fallos else ("No hubo nada que cambiar." if hechos else "")
+    partes = []
+    nombres = {"agregar_clips": "los clips", "agregar_texto": "textos", "efecto": "efectos",
+               "transicion": "transiciones", "poner_musica": "música", "subtitulos": "subtítulos",
+               "velocidad": "cámara lenta",
+               "editar_elemento": "los cambios que pediste", "quitar_elemento": "lo que pediste quitar",
+               "cortar": "los cortes"}
+    for k in cuenta:
+        if k in nombres and nombres[k] not in partes:
+            partes.append(nombres[k])
+    if len(partes) > 1:
+        partes = [", ".join(partes[:-1]) + " y " + partes[-1]]
+    txt = "Listo, puse " + partes[0] + "." if partes else "Listo."
+    if fallos:
+        txt += f" Hubo {len(fallos)} cosa(s) que no salieron; te las dejé escritas."
+    return txt
+
+
+def _dur_frase(texto, dur):
+    """Ni tan corta que no se lea ni congelada en pantalla (Whisper alarga la última palabra antes de un silencio)."""
+    return max(0.3, min(float(dur), 0.5 * len(str(texto).split()) + 1.0))
+
+
+def _nombro_cancion(pedido):
+    x = _n(pedido)
+    return bool(re.search(r"\b(cancion|tema|rola|song|de [a-z]+ [a-z]+$)\b", x)) or ".mp3" in x or ".m4a" in x
+
+
+def _genero_por_defecto(plan, pedido):
+    x = _n(pedido) + " " + _n(_json(plan.get("musica")))
+    for g in GENEROS:
+        if g in x:
+            return g
+    if re.search(r"trist|tranqui|calm|emocion|lento|chill", x):
+        return "lofi"
+    return "phonk"
+
+
+def _nombre_proyecto(ruta):
+    return Path(ruta).stem[:40] + time.strftime("_%H%M%S")
 
 
 # ---------------------------------------------------------------------------------------- análisis local
+def _analisis_en_cache(ruta):
+    """Si tools/gemini.py ya analizó este mismo archivo, se reutiliza (0 peticiones)."""
+    try:
+        from tools import gemini as GM
+        st = os.stat(ruta)
+        h = hashlib.sha1(f"{os.path.abspath(ruta)}|{st.st_mtime_ns}|{st.st_size}|{GM._modelo()}".encode()).hexdigest()[:14]
+        f = GM.CACHE / f"analisis_{h}.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _ffmpeg():
     from tools.editor_libre import FFMPEG
     return FFMPEG

@@ -563,14 +563,14 @@ class LLMHandler:
             return self._r("No encuentro mi prompt de editora en la carpeta prompts/ (luna_editora.md). "
                            "Sin él no edito con la línea de tiempo; revisa que el archivo esté ahí.", [BOTON_EDITAR])
         if self.agente is None:
-            self.agente = AgenteEditor(self.client, prompt, on_estado=self._estado)
+            self.agente = AgenteEditor(on_estado=self._estado)   # cerebro con rotación de modelos gratis
         else:
-            self.agente.prompt = prompt                  # por si editaste el archivo mientras tanto
             self.agente.on_estado = self._estado
         self._prog = set()
         r = self.agente.responder(texto, archivos)
-        out = self._r(r["texto"], r["opciones"], r["video"])
+        out = self._r(r["texto"], r["opciones"], r["video"], voz=r.get("voz") or None)
         out["fallos"] = r["fallos"]
+        out["peticiones"] = r.get("peticiones", [])
         return out
 
     def _anotar(self, usuario, r):

@@ -19,3 +19,6 @@ videos_generados/
 
 # Logs nuevos
 *.log
+
+# Contador de cuotas gratis de la IA (estado local)
+cuotas_ia.json

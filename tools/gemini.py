@@ -75,12 +75,24 @@ def _generar(partes, sistema=None, como_json=True, max_tokens=2000, timeout=180)
     for intento in range(3):
         r = requests.post(f"{BASE}/v1beta/models/{_modelo()}:generateContent",
                           headers={"x-goog-api-key": _clave()}, json=cuerpo, timeout=timeout)
+        if r.status_code == 429:                                   # se cuenta y se aprende el límite real
+            try:
+                from tools import cuotas
+                if cuotas.registrar_429_gemini(_modelo(), r.json())["por_dia"]:
+                    raise RuntimeError(f"Gemini 429: se acabó la cuota gratis de hoy de {_modelo()}")
+            except ValueError:
+                pass
         if r.status_code in (429, 500, 503) and intento < 2:      # ocupado: espera y reintenta
             time.sleep(4 * (intento + 1))
             continue
         if r.status_code != 200:
             raise RuntimeError(f"Gemini {r.status_code}: {r.text[:200]}")
         d = r.json()
+        try:
+            from tools import cuotas
+            cuotas.registrar_uso(_modelo())
+        except Exception:  # noqa: BLE001
+            pass
         try:
             texto = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"])
         except (KeyError, IndexError):

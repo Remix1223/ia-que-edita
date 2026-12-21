@@ -23,7 +23,12 @@ NEON = {"amarillo": (255, 214, 30), "naranja": (255, 120, 10), "rojo": (255, 30,
         "rosa": (255, 60, 200), "azul": (40, 140, 255), "verde": (40, 255, 120), "morado": (170, 60, 255),
         "dorado": (255, 190, 60)}
 TAM = {"chico": 0.045, "mediano": 0.075, "grande": 0.11, "gigante": 0.16}
-VERSION = 1          # súbelo si cambia el dibujo (invalida la caché de cuadros)
+VERSION = 3          # súbelo si cambia el dibujo (invalida la caché de cuadros)
+# palabras clave: la fuente cambia con la emoción (sección 3, estilo A del prompt)
+FUENTE_EMOCION = {"fuerte": "anton", "solemne": "cinzel", "poetica": "pacifico"}
+COLOR_EMOCION = {"fuerte": "rojo", "solemne": "amarillo", "poetica": "rojo"}
+# «pop»: escala por cuadro (a 30 fps): crece de golpe, se pasa un poco y se asienta
+ESCALA_POP = [0.55, 0.85, 1.12, 1.18, 1.08, 0.98, 1.0]
 
 
 def _fuente(clave, size):
@@ -127,21 +132,79 @@ def _cuadros_neon(t, W, fps):
     return cuadros
 
 
+# ----------------------------------------------------------------------------- palabra clave con «pop»
+def solido(texto, W, tamano="gigante", color="rojo", fuente="anton"):
+    """Texto macizo con borde negro y sombra suave (legible sobre cualquier imagen)."""
+    size = max(18, int(W * TAM.get(tamano, 0.16)))
+    borde = max(2, size // 14)
+    margen = int(size * 0.2)
+    forma = _mascara(texto, W, size, fuente, trazo=borde, margen=margen)
+    letras = _mascara(texto, W, size, fuente, trazo=0, margen=margen + borde)
+    letras = letras.resize(forma.size) if letras.size != forma.size else letras
+    img = Image.new("RGBA", forma.size, (0, 0, 0, 0))
+    img.alpha_composite(_colorear(forma.filter(ImageFilter.GaussianBlur(size * 0.08)), (0, 0, 0), 0.7))
+    img.alpha_composite(_colorear(forma, (0, 0, 0), 1.0))
+    img.alpha_composite(_colorear(letras, COLORES.get(color, (240, 40, 40)), 1.0))
+    return img
+
+
+def _escalada(img, f):
+    w, h = max(1, int(img.size[0] * f)), max(1, int(img.size[1] * f))
+    return img.resize((w, h), Image.LANCZOS)
+
+
+def _desvanecer(img, a):
+    img = img.copy()
+    img.putalpha(img.getchannel("A").point(lambda v: int(v * a)))
+    return img
+
+
+def _cuadros_pop(t, W, fps):
+    emo = t.get("emocion")
+    fuente = t.get("fuente") or FUENTE_EMOCION.get(emo, "anton")
+    base = solido(t["texto"], W, t.get("tamano", "gigante"), t.get("color") or COLOR_EMOCION.get(emo, "rojo"), fuente)
+    tope = W * 0.94 / max(ESCALA_POP)                   # que ni el pico del «pop» se salga del video
+    if base.size[0] > tope:
+        base = _escalada(base, tope / base.size[0])
+    paso, escala = 1.0 / fps, 30.0 / fps
+    dur = float(t["dur"])
+    cs = []
+    for i in range(max(1, int(round(len(ESCALA_POP) / escala)))):
+        f = ESCALA_POP[min(len(ESCALA_POP) - 1, int(i * escala))]
+        img = _escalada(base, f)
+        if i == 0:
+            img = _desvanecer(img, 0.6)
+        cs.append((img, paso))
+    if t.get("animacion") == "parpadeo":                 # 2-3 cuadros de parpadeo después de entrar
+        for vis in (0, 1, 0, 1):
+            cs.append((base if vis else _desvanecer(base, 0.0), paso))
+    usado = sum(d for _c, d in cs)
+    salida = min(0.15, dur * 0.15)
+    if dur - usado - salida > 0:
+        cs.append((base, dur - usado - salida))
+    k = max(1, int(round(salida / paso)))
+    for i in range(k):
+        cs.append((_desvanecer(base, 1 - (i + 1) / (k + 1)), salida / k))
+    return cs
+
+
 # ----------------------------------------------------------------------------- secuencia para ffmpeg
 def animado(t) -> bool:
-    return t.get("estilo") == "neon" or t.get("animacion") in ("neon", "parpadeo")
+    return t.get("estilo") in ("neon", "clave") or t.get("animacion") in ("neon", "parpadeo", "pop")
 
 
 def cuadros(t, W, fps):
-    if t.get("estilo") == "neon" or t.get("animacion") in ("neon", "parpadeo"):
+    if t.get("estilo") == "neon" or t.get("animacion") == "neon":
         return _cuadros_neon(t, W, fps)
+    if t.get("estilo") == "clave" or t.get("animacion") in ("pop", "parpadeo"):
+        return _cuadros_pop(t, W, fps)
     raise ValueError(f"animación desconocida: {t.get('animacion')}")
 
 
 def secuencia(t, W, fps, carpeta: Path) -> Path:
     """Dibuja los cuadros (con caché) y escribe el .ffconcat. Todos los PNG quedan del mismo tamaño."""
     clave = hashlib.md5(json.dumps([VERSION, {k: t.get(k) for k in ("texto", "dur", "tamano", "color", "fuente",
-                                                                     "animacion", "estilo")}, W, fps],
+                                                                     "animacion", "estilo", "emocion")}, W, fps],
                                    sort_keys=True).encode()).hexdigest()[:12]
     carpeta = Path(carpeta) / f"ta_{clave}"
     lista = carpeta / "lista.ffconcat"

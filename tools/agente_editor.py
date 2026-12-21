@@ -62,7 +62,7 @@ JSON (omite lo que no uses):
  "transiciones": [{{"despues_de_clip": 0, "tipo": "{'|'.join(['corte'] + list(TRANSICIONES))}", "dur": 0.4}}],
  "textos": [{{"texto": "...", "clip": 0, "en": seg, "dur": seg, "posicion": "{'|'.join(POSICIONES)}",
    "tamano": "{'|'.join(TAMANOS)}", "color": "{'|'.join(COLORES)}", "fuente": "{'|'.join(FUENTES)}",
-   "estilo": "normal|neon"}}],
+   "estilo": "normal|neon|clave", "emocion": "fuerte|solemne|poetica"}}],
  "efectos": [{{"tipo": "...", "clip": 0, "en": seg, "dur": seg, "intensidad": 1}}],
  "camara_lenta": [{{"clip": 0, "en": seg, "dur": seg, "factor": 0.5}}],
  "musica": {{"genero": "{'|'.join(GENEROS)}" o "consulta": "canción artista" o "archivo": "nombre",
@@ -74,6 +74,8 @@ REGLAS:
   en el orden en que salen. Usa los momentos y escenas del mapa; evita las partes aburridas y las pantallas negras.
   Respeta el ritmo de corte del estilo (en AMV/épico: muchos tramos cortos, no un solo clip largo).
 - estilo "neon": letras con brillo que se encienden parpadeando (mejor en amarillo, naranja, rojo o blanco).
+- estilo "clave": 1-3 palabras GIGANTES con entrada «pop»; la fuente sale de "emocion" (fuerte = bloque grueso,
+  solemne = serif clásica, poetica = caligráfica). No pongas "fuente" si usas "emocion".
 - textos/efectos/camara_lenta: "clip" = índice del clip (0 = el primero) y "en" = segundos DESDE EL INICIO DE ESE
   CLIP. Efectos disponibles: {EFECTOS_TXT}.
 - drop_en_clip: el drop de la canción cae al empezar ese clip (para el momento más fuerte).
@@ -93,7 +95,7 @@ Responde SOLO JSON:
 ops posibles (tiempos en segundos de la LÍNEA DE TIEMPO, la que muestra el proyecto):
  {{"op": "editar", "id": "...", "campos": {{"color": "rojo", "tamano": "gigante", "en": 5, "dur": 2, "texto": "..."}}}}
  {{"op": "quitar", "id": "..."}}
- {{"op": "texto", "texto": "...", "inicio": s, "fin": s, "posicion": "...", "tamano": "...", "color": "...", "fuente": "...", "estilo": "normal|neon"}}
+ {{"op": "texto", "texto": "...", "inicio": s, "fin": s, "posicion": "...", "tamano": "...", "color": "...", "fuente": "...", "estilo": "normal|neon|clave", "emocion": "fuerte|solemne|poetica"}}
  {{"op": "efecto", "tipo": "...", "inicio": s, "dur": s, "intensidad": 1}}
  {{"op": "transicion", "en": s, "tipo": "...", "dur": 0.4}}
  {{"op": "cortar", "modo": "quitar|quedarse", "inicio": s, "fin": s}}
@@ -344,7 +346,7 @@ class AgenteEditor:
     def h_agregar_texto(self, texto=None, inicio=None, fin=None, id=None, **est):  # noqa: A002
         p = self._p()
         est = {k: v for k, v in est.items() if v is not None and k in ("posicion", "tamano", "color", "fuente",
-                                                                        "animacion", "estilo")}
+                                                                        "animacion", "estilo", "emocion")}
         if id:
             campos = dict(est)
             if texto is not None:
@@ -368,6 +370,11 @@ class AgenteEditor:
                    "animacion": "fundido"}
         if est.get("estilo") == "neon":
             defecto.update(fuente="tiltneon", color="amarillo", animacion="neon")
+        elif est.get("estilo") == "clave":                     # la fuente y el color salen de la emoción
+            from tools.texto_animado import COLOR_EMOCION, FUENTE_EMOCION
+            emo = est.get("emocion") if est.get("emocion") in FUENTE_EMOCION else "fuerte"
+            defecto.update(fuente=FUENTE_EMOCION[emo], color=COLOR_EMOCION[emo], tamano="gigante", animacion="pop",
+                           emocion=emo)
         defecto.update(est)
         tid = p.agregar_texto(texto, ini, dur, **defecto)
         aviso = None
@@ -820,7 +827,7 @@ class AgenteEditor:
             self.ejecutar("agregar_texto", {"texto": t.get("texto"), "inicio": ini,
                                             "fin": ini + float(t.get("dur") or 2.0),
                                             **{k: t.get(k) for k in ("posicion", "tamano", "color", "fuente",
-                                                                     "estilo")}})
+                                                                     "estilo", "emocion")}})
         for e in plan.get("efectos") or []:
             ini = t_linea(e, "efecto")
             if ini is None:
@@ -1069,6 +1076,8 @@ def _describir(hechos):
                 estilo = ", ".join(str(a[k]) for k in ("tamano", "color", "fuente") if a.get(k))
                 if a.get("estilo") == "neon":
                     estilo = "neón que se enciende parpadeando" + (", " + estilo if estilo else "")
+                elif a.get("estilo") == "clave":
+                    estilo = f"palabra clave con entrada pop, emoción {a.get('emocion') or 'fuerte'}"
                 out.append(f"Texto «{a.get('texto')}» de {_s(a.get('inicio'))} a {_s(a.get('fin'))}"
                            + (f" ({estilo})" if estilo else "") + ".")
         elif nombre == "efecto":

@@ -23,7 +23,7 @@ NEON = {"amarillo": (255, 214, 30), "naranja": (255, 120, 10), "rojo": (255, 30,
         "rosa": (255, 60, 200), "azul": (40, 140, 255), "verde": (40, 255, 120), "morado": (170, 60, 255),
         "dorado": (255, 190, 60)}
 TAM = {"chico": 0.045, "mediano": 0.075, "grande": 0.11, "gigante": 0.16}
-VERSION = 4          # súbelo si cambia el dibujo (invalida la caché de cuadros)
+VERSION = 5          # súbelo si cambia el dibujo (invalida la caché de cuadros)
 # palabras clave: la fuente cambia con la emoción (sección 3, estilo A del prompt)
 FUENTE_EMOCION = {"fuerte": "anton", "solemne": "cinzel", "poetica": "pacifico"}
 COLOR_EMOCION = {"fuerte": "rojo", "solemne": "amarillo", "poetica": "rojo"}
@@ -192,6 +192,53 @@ def _cuadros_pop(t, W, fps):
     return cs
 
 
+# ----------------------------------------------------------------------------- final: palabra con glitch de fuentes
+FUENTES_GLITCH = ["anton", "cinzel", "pacifico", "blackops", "dmserif", "archivoblack", "lobster", "courier",
+                  "abril", "luckiest"]
+
+
+def _separar_color(img, dx):
+    """Glitch: copia roja corrida a un lado y cian al otro (como una señal que falla)."""
+    a = img.getchannel("A")
+    lienzo = Image.new("RGBA", (img.size[0] + 2 * abs(dx), img.size[1]), (0, 0, 0, 0))
+    lienzo.alpha_composite(_colorear(a, (255, 0, 40), 0.7), (0, 0))
+    lienzo.alpha_composite(_colorear(a, (0, 230, 255), 0.7), (2 * abs(dx), 0))
+    lienzo.alpha_composite(img, (abs(dx), 0))
+    return lienzo
+
+
+def _cuadros_glitch(t, W, fps):
+    """La palabra salta entre fuentes cada 2 cuadros (con algún cuadro vacío y desfase de color) ~1,2 s y se
+    queda en su fuente final."""
+    color = t.get("color") or "rojo"
+    final = t.get("fuente") or "anton"
+    tam = t.get("tamano", "gigante")
+    tope = W * 0.9
+
+    def dibujo(fuente):
+        img = solido(t["texto"], W, tam, color, fuente)
+        return _escalada(img, tope / img.size[0]) if img.size[0] > tope else img
+
+    paso = 1.0 / fps
+    dur = float(t["dur"])
+    glitch = min(1.2, dur * 0.6)
+    cs, k = [], 0
+    usado = 0.0
+    while usado < glitch - 1e-6:
+        fuente = FUENTES_GLITCH[k % len(FUENTES_GLITCH)]
+        img = dibujo(fuente)
+        if k % 5 == 3:
+            img = _desvanecer(img, 0.0)                    # parpadeo: un cuadro vacío
+        elif k % 3 == 1:
+            img = _separar_color(img, max(3, W // 140))
+        d = min(2 * paso, glitch - usado)
+        cs.append((img, d))
+        usado += d
+        k += 1
+    cs.append((dibujo(final), max(paso, dur - usado)))
+    return cs
+
+
 # ----------------------------------------------------------------------------- letra palabra por palabra
 # Alterna fuente y color según la palabra (estilo B del prompt): neón amarillo, bloque naranja, serif cursiva blanca
 # con brillo, bloque rojo.
@@ -292,10 +339,12 @@ def _vibrar(img, k):
 
 # ----------------------------------------------------------------------------- secuencia para ffmpeg
 def animado(t) -> bool:
-    return t.get("estilo") in ("neon", "clave") or t.get("animacion") in ("neon", "parpadeo", "pop")
+    return t.get("estilo") in ("neon", "clave") or t.get("animacion") in ("neon", "parpadeo", "pop", "glitch_fuentes")
 
 
 def cuadros(t, W, fps):
+    if t.get("animacion") == "glitch_fuentes":
+        return _cuadros_glitch(t, W, fps)
     if t.get("estilo") == "neon" or t.get("animacion") == "neon":
         return _cuadros_neon(t, W, fps)
     if t.get("estilo") == "clave" or t.get("animacion") in ("pop", "parpadeo"):

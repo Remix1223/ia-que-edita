@@ -37,11 +37,11 @@ FORMATOS = {"vertical": (1080, 1920), "horizontal": (1920, 1080), "cuadrado": (1
 RELLENOS = ("desenfoque", "recorte", "negro", "seguir")   # seguir = recorte que sigue cara/acción
 POSICIONES = ("arriba", "centro", "abajo")
 TAMANOS = ("chico", "mediano", "grande", "gigante")
-ANIMACIONES_TEXTO = ("fundido", "ninguna", "neon", "parpadeo", "pop")
+ANIMACIONES_TEXTO = ("fundido", "ninguna", "neon", "parpadeo", "pop", "glitch_fuentes")
 ESTILOS_TEXTO = ("normal", "neon", "clave")
 EMOCIONES = ("fuerte", "solemne", "poetica")
 # golpes visuales (dibujados por el motor) + filtros de color de editor_libre.FILTROS
-GOLPES = ("destello", "sacudida", "zoom_golpe", "zoom", "glitch", "desenfoque", "negro", "vineta", "motion_blur")
+GOLPES = ("destello", "sacudida", "zoom_golpe", "zoom", "glitch", "desenfoque", "negro", "vineta", "motion_blur", "fundido_negro")
 # nombre en español -> transición de ffmpeg (xfade)
 TRANSICIONES = {"fundido": "fade", "negro": "fadeblack", "blanco": "fadewhite", "disolver": "dissolve",
                 "deslizar": "slideleft", "deslizar_derecha": "slideright", "deslizar_arriba": "slideup",
@@ -592,7 +592,7 @@ class Proyecto:
             raise ErrorEdicion(f"no conozco el efecto «{tipo}»; hay golpes: {', '.join(GOLPES)} y filtros: "
                                f"{', '.join(FILTROS)}")
         por_defecto = {"destello": 0.35, "sacudida": 0.5, "zoom_golpe": 0.45, "glitch": 0.4, "negro": 0.5,
-                       "motion_blur": 0.4}
+                       "motion_blur": 0.4, "fundido_negro": 1.5}
         if dur is None:
             dur = por_defecto.get(tipo, 2.0 if tipo in GOLPES else None)
 

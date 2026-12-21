@@ -67,6 +67,7 @@ JSON (omite lo que no uses):
  "camara_lenta": [{{"clip": 0, "en": seg, "dur": seg, "factor": 0.5}}],
  "rafaga_drop": {{"dur": 1.2, "cada": 0.15}} o null,
  "golpes_al_ritmo": {{"zoom": true, "sacudida": true, "beats": "compas|todos|drops|ninguno"}} o null,
+ "final": {{"palabra": "HISTORIA", "color": "rojo", "dur": 2}} o null,
  "musica": {{"genero": "{'|'.join(GENEROS)}" o "consulta": "canción artista" o "archivo": "nombre",
    "volumen": 0.6, "ducking": true, "drop_en_clip": 0}} o null,
  "subtitulos": {{"modo": "dialogo|letra", "palabras_por_frase": 1, "posicion": "abajo", "tamano": "grande",
@@ -85,6 +86,7 @@ REGLAS:
 - drop_en_clip: el drop de la canción cae al empezar ese clip (para el momento más fuerte).
 - rafaga_drop: en el drop, ráfaga de cortes rapidísimos con los golpes más fuertes y flash en el primero
   (estilo AMV/épico). La app busca sola los golpes; solo dices cuánto dura y cada cuánto corta.
+- final: fundido a negro y UNA palabra que resume el edit, parpadeando entre fuentes (estilo cinemático).
 - golpes_al_ritmo: la app pone zoom punch en cada golpe del video y en el ritmo, y sacudida en los más fuertes
   (no hace falta que pongas esos efectos a mano en "efectos").
 - subtitulos: SOLO si el usuario los pide o si es alguien hablando (vlog, charla, diálogo importante).
@@ -111,6 +113,7 @@ ops posibles (tiempos en segundos de la LÍNEA DE TIEMPO, la que muestra el proy
  {{"op": "velocidad", "inicio": s, "fin": s, "factor": 0.5}}
  {{"op": "rafaga", "en": s o null (= el drop), "dur": 1.2, "cada": 0.15}}
  {{"op": "golpes_al_ritmo", "zoom": true, "sacudida": true, "beats": "compas|todos|drops|ninguno"}}
+ {{"op": "final", "palabra": "...", "color": "rojo", "dur": 2}}
  {{"op": "musica", "consulta": "canción artista" | "genero": "..." | "archivo": "...", "volumen": 0.6}} o {{"op": "musica", "quitar": true}}
  {{"op": "subtitulos", "modo": "dialogo|letra", "palabras_por_frase": 1, "color": "...", "fuente": "...", "tamano": "..."}}
  {{"op": "formato", "formato": "...", "relleno": "..."}}
@@ -636,6 +639,33 @@ class AgenteEditor:
                 "sacudidas": sum(1 for e in efs if e["tipo"] == "sacudida"),
                 "segundos_golpes": [t for t, _f in elegidos][:20]}
 
+    def h_final(self, palabra, color="rojo", dur=2.0, fuente=None):
+        """Cierre: fundido a negro en los últimos «dur» segundos y una palabra que parpadea cambiando de fuente
+        (glitch) hasta quedarse fija. La música baja con el fundido."""
+        p = self._p()
+        palabra = str(palabra or "").strip()
+        if not palabra:
+            raise ErrorEdicion("falta la palabra del final (p. ej. «HISTORIA»)")
+        total = p.duracion()
+        dur = max(1.0, min(float(dur or 2.0), 4.0, total * 0.5))
+        a = round(total - dur, 3)
+        for e in list(p.pistas["efectos"]):                # un solo final: se reemplaza el anterior
+            if e.get("grupo") == "final":
+                p.pistas["efectos"].remove(e)
+        for x in list(p.pistas["texto"]):
+            if x.get("grupo") == "final":
+                p.pistas["texto"].remove(x)
+        p.agregar_efectos([{"tipo": "fundido_negro", "en": a, "dur": dur, "grupo": "final"}], "final: fundido")
+        entra = round(a + min(0.8, dur * 0.45) * 0.6, 3)  # la palabra aparece cuando ya casi es negro
+        tid = p.agregar_texto(palabra.upper(), en=entra, dur=round(total - entra, 3), posicion="centro",
+                              tamano="gigante", color=color if color in COLORES else "rojo",
+                              fuente=fuente if fuente in FUENTES else "anton", animacion="glitch_fuentes")
+        p.buscar(tid)[2]["grupo"] = "final"
+        for m in p.pistas["musica"]:
+            m["fade_out"] = round(max(m.get("fade_out", 0), dur), 3)
+        p.guardar()
+        return {"palabra": palabra.upper(), "desde": a, "dur": dur, "color": color}
+
     def h_efecto(self, tipo, inicio, dur=None, intensidad=1.0):
         t = ALIAS_EFECTO.get(str(tipo).lower(), str(tipo).lower())
         if t in ("slow_mo", "camara_lenta"):
@@ -993,9 +1023,12 @@ class AgenteEditor:
             self.ejecutar("golpes_al_ritmo", {k: gr.get(k) for k in ("zoom", "sacudida", "beats")})
         # la cámara lenta va al final: alarga el video y corre lo de después
         lentas = [(t_linea(c, "velocidad"), c) for c in plan.get("camara_lenta") or []]
+        fin_ = plan.get("final")
         for ini, c in sorted([x for x in lentas if x[0] is not None], key=lambda x: -x[0]):
             self.ejecutar("velocidad", {"inicio": ini, "fin": ini + float(c.get("dur") or 1.0),
                                         "factor": c.get("factor", 0.5)})
+        if isinstance(fin_, dict) and fin_.get("palabra"):     # el cierre va después de todo (ya con la duración final)
+            self.ejecutar("final", {k: fin_.get(k) for k in ("palabra", "color", "dur")})
 
     # ---- corrección puntual: 1 petición con prompt mínimo
     def _corregir(self, pedido):
@@ -1069,6 +1102,8 @@ class AgenteEditor:
                 self.ejecutar("rafaga", a)
             elif op == "golpes_al_ritmo":
                 self.ejecutar("golpes_al_ritmo", a)
+            elif op == "final":
+                self.ejecutar("final", a)
             elif op == "musica":
                 self.ejecutar("poner_musica", a)
             elif op == "subtitulos":
@@ -1208,7 +1243,9 @@ def _describir(hechos):
         if nombre in NO_SE_DESCRIBEN:
             continue
         if nombre == "nuevo_proyecto":
-            out.append(f"Proyecto en formato {r.get('formato')} (relleno {r.get('relleno')}).")
+            rell = {"seguir": "recorte que sigue la cara o la acción", "recorte": "recorte al centro",
+                    "desenfoque": "video completo con fondo desenfocado", "negro": "video completo con bandas negras"}
+            out.append(f"Proyecto en formato {r.get('formato')} ({rell.get(r.get('relleno'), r.get('relleno'))}).")
         elif nombre == "agregar_clips":
             if not tramos:
                 out.append(None)                   # el lugar de la línea de clips (se llena al final)
@@ -1275,6 +1312,9 @@ def _describir(hechos):
             if r.get("en_ritmo"):
                 partes.append(f"zoom suave en {r['en_ritmo']} tiempos de la música")
             out.append("Golpes al ritmo: " + ", ".join(partes) + ".")
+        elif nombre == "final":
+            out.append(f"Final: fundido a negro en los últimos {_s(r.get('dur'))} y «{r.get('palabra')}» en "
+                       f"{r.get('color')} parpadeando entre fuentes; el sonido baja junto con la imagen.")
         elif nombre == "rafaga":
             out.append(f"Ráfaga de {r.get('cortes')} cortes (uno cada {r.get('cada')} s) con los momentos más fuertes,"
                        f" en {_s(r.get('en'))}" + (" con flash blanco en el primer golpe" if a.get("flash", True) else "")

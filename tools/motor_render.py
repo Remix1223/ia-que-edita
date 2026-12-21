@@ -41,6 +41,8 @@ def _filtro_golpe(tipo, dur, intensidad, W, H):
         return f"eq=brightness='{0.85 * k:.3f}*max(0\\,1-t/{D:.3f})':eval=frame"
     if tipo == "negro":
         return "drawbox=c=black:t=fill"
+    if tipo == "fundido_negro":                         # se oscurece y se queda en negro hasta el final del tramo
+        return f"fade=t=out:st=0:d={min(0.8, D * 0.45):.3f}:color=black"
     if tipo == "vineta":
         return f"vignette=angle={min(1.3, 0.45 + 0.35 * k):.3f}"
     if tipo == "motion_blur":
@@ -335,7 +337,13 @@ def construir(p: Proyecto, escala=1.0, fps=None):
     g.append(f"[{cv}]format=yuv420p,trim=duration={_f(total)}[vout]")
     # pico máximo -1 dB (regla del prompt). El AAC vuelve a subir los picos de forma irregular (medido: con
     # límite 0.84 salía a -0.1 dB); con 0.66 (-3.6 dBFS) queda en -1.5 / -2.4 dB tras codificar
-    g.append(f"[{ca}]atrim=duration={_f(total)},alimiter=limit=0.66:level=false:attack=3:release=60[aout]")
+    # fundido a negro: TODO el audio (video + música) baja junto con la imagen y queda en silencio
+    fin_negro = [e for e in p.pistas["efectos"] if e.get("tipo") == "fundido_negro" and e["en"] < total]
+    fade_a = ""
+    if fin_negro:
+        e = min(fin_negro, key=lambda e: e["en"])
+        fade_a = f",afade=t=out:st={_f(e['en'])}:d={_f(max(0.3, min(total, e['en'] + e['dur']) - e['en']))}"
+    g.append(f"[{ca}]atrim=duration={_f(total)}{fade_a},alimiter=limit=0.66:level=false:attack=3:release=60[aout]")
     return entradas, ";\n".join(g), total
 
 

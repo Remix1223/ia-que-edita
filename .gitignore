@@ -1,0 +1,21 @@
+# Entorno de Python y dependencias (se reinstalan con pip / npm)
+venv/
+.venv/
+node_modules/
+__pycache__/
+*.pyc
+
+# Claves: NUNCA subir
+.env
+
+# Cachés que la app regenera sola
+clipping_cache/
+edicion_cache/
+stickers_cache/
+proyectos/
+
+# Videos que genera Luna (pesan mucho)
+videos_generados/
+
+# Logs nuevos
+*.log

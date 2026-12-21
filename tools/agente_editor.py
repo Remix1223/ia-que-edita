@@ -75,6 +75,8 @@ REGLAS:
 - clips: tramos del video ORIGINAL (archivo = número de la lista de videos; desde/hasta en segundos del original),
   en el orden en que salen. Usa los momentos y escenas del mapa; evita las partes aburridas y las pantallas negras.
   Respeta el ritmo de corte del estilo (en AMV/épico: muchos tramos cortos, no un solo clip largo).
+- relleno "seguir": vertical que recorta siguiendo la cara o la acción (mejor que "recorte" al centro para
+  peleas, deportes y gameplay); "desenfoque": el video completo con fondo borroso (estilo cinemático).
 - estilo "neon": letras con brillo que se encienden parpadeando (mejor en amarillo, naranja, rojo o blanco).
 - estilo "clave": 1-3 palabras GIGANTES con entrada «pop»; la fuente sale de "emocion" (fuerte = bloque grueso,
   solemne = serif clásica, poetica = caligráfica). No pongas "fuente" si usas "emocion".

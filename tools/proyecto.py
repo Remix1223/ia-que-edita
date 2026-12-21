@@ -34,7 +34,7 @@ CARPETA_PROYECTOS = RAIZ / "proyectos"
 
 VERSION = 1
 FORMATOS = {"vertical": (1080, 1920), "horizontal": (1920, 1080), "cuadrado": (1080, 1080)}
-RELLENOS = ("desenfoque", "recorte", "negro")
+RELLENOS = ("desenfoque", "recorte", "negro", "seguir")   # seguir = recorte que sigue cara/acción
 POSICIONES = ("arriba", "centro", "abajo")
 TAMANOS = ("chico", "mediano", "grande", "gigante")
 ANIMACIONES_TEXTO = ("fundido", "ninguna", "neon", "parpadeo", "pop")

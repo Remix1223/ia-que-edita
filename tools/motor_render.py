@@ -128,6 +128,27 @@ def _lista_subtitulos(p: Proyecto, W, H, cache: Path) -> Path:
     return lista
 
 
+def _encuadre_clip(p, c, m, W, H, i):
+    """Filtro [vr{i}] -> [ve{i}]. relleno «seguir»: el recorte vertical sigue a la cara o a la acción del clip."""
+    relleno = p.d["relleno"]
+    if relleno == "seguir":
+        sw, sh = m.get("w") or 0, m.get("h") or 0
+        ancho = (sh * W / H) / sw if sw and sh else 1.0
+        if ancho < 0.98:                                    # el video es más ancho que el formato: hay que elegir
+            from tools import seguimiento as SG
+            try:
+                tr = SG.trayectoria(m["ruta"], c["desde"], c["hasta"], ancho)
+                cw = int(sh * W / H) // 2 * 2
+                x = SG.expresion_x(tr, c.get("velocidad", 1.0))
+                return (f"[vr{i}]crop=w={cw}:h={sh // 2 * 2}:x='max(0\,min(iw-ow\,{x}))':y=0,"
+                        f"scale={W}:{H},setsar=1[ve{i}]")
+            except Exception:  # noqa: BLE001  (si falla el seguimiento: recorte al centro, nunca se rompe el render)
+                relleno = "recorte"
+        else:
+            relleno = "recorte"
+    return EL.filtro_encuadre(W, H, relleno, f"vr{i}", f"ve{i}", tag=f"q{i}")
+
+
 def construir(p: Proyecto, escala=1.0, fps=None):
     """-> (entradas [args], grafo str, duracion). Un input por clip / texto / música / sticker."""
     clips = p.posiciones()
@@ -157,7 +178,7 @@ def construir(p: Proyecto, escala=1.0, fps=None):
         largo = p.largo_clip(c)
         k = entrada(["-ss", _f(c["desde"]), "-t", _f(c["hasta"] - c["desde"]), "-i", m["ruta"]])
         g.append(f"[{k}:v]setpts=(PTS-STARTPTS)/{vel:.4f},fps={fps},format=yuv420p[vr{i}]")
-        g.append(EL.filtro_encuadre(W, H, p.d["relleno"], f"vr{i}", f"ve{i}", tag=f"q{i}"))
+        g.append(_encuadre_clip(p, c, m, W, H, i))
         g.append(f"[ve{i}]trim=duration={_f(largo)},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[v{i}]")
         if m.get("audio"):
             g.append(f"[{k}:a]asetpts=PTS-STARTPTS,aresample={SR},aformat=sample_fmts=fltp:channel_layouts=stereo,"

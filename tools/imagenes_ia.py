@@ -22,7 +22,7 @@ import requests
 from dotenv import load_dotenv
 from PIL import Image, ImageEnhance, ImageFilter
 
-from tools.marca import VERDE, VERDE_OSCURO, ORO
+VERDE, VERDE_OSCURO, ORO = (19, 51, 24), (6, 20, 10), (240, 188, 78)   # colores del fondo de respaldo
 
 load_dotenv()
 

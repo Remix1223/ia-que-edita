@@ -47,7 +47,14 @@ def main():
     modulo("numpy", "numpy")
     modulo("PIL", "pillow")
     modulo("PySide6", "PySide6", para="la ventana")
-    modulo("yt_dlp", "yt-dlp", para="descargar links")
+    modulo("yt_dlp", "yt-dlp[default]", para="descargar links")
+    modulo("yt_dlp_ejs", "yt-dlp[default]", False, "YouTube: resolver sus retos de JavaScript")
+    try:
+        from clipping.fuentes import deno as _deno
+        _d = _deno()
+    except Exception:  # noqa: BLE001
+        _d = None
+    linea(OK if _d else MAL, "Deno (motor JavaScript que YouTube exige)", _d or "pip install deno")
     modulo("chat_downloader", "chat-downloader", False, "chat de YouTube y Twitch")
     modulo("websocket", "websocket-client", False, "chat de Kick")
     modulo("TikTokLive", "TikTokLive", False, "chat de TikTok en vivo")

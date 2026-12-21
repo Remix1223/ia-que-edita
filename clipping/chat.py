@@ -56,7 +56,10 @@ class ChatTwitch:
                 s.sendall(b"NICK justinfan12345\r\nJOIN #" + self.canal.encode() + b"\r\n")
                 buf = b""
                 while not self._parar.is_set():
-                    buf += s.recv(4096)
+                    data = s.recv(4096)
+                    if not data:
+                        raise ConnectionError("Twitch cerró la conexión")
+                    buf += data
                     while b"\r\n" in buf:
                         linea, buf = buf.split(b"\r\n", 1)
                         t = linea.decode("utf-8", "ignore")

@@ -1,0 +1,349 @@
+"""
+MOTOR DE RENDER: convierte un Proyecto (proyecto.json) en UN solo comando de ffmpeg.
+
+    from tools import motor_render as MR
+    ruta = MR.preview(proyecto)                 # rápido, baja resolución, en proyectos/<nombre>/preview.mp4
+    ruta = MR.render_final(proyecto, "videos_generados/mi_edit.mp4")   # calidad completa, usa la GPU si hay
+
+Nunca dice que salió bien si no salió: si ffmpeg falla o el archivo no tiene la duración esperada lanza ErrorRender
+con el motivo. Reutiliza editor_libre (texto en PNG, encuadre, filtros de color) y modo_amv.codificador() (GPU).
+"""
+import hashlib
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from tools import editor_libre as EL
+from tools.proyecto import TRANSICIONES, ErrorEdicion, Proyecto, info_medio
+
+FFMPEG = EL.FFMPEG
+SR = 48000
+PREVIEW_LADO = 360          # lado corto del preview (360x640 en vertical)
+PREVIEW_FPS = 24
+
+
+class ErrorRender(ErrorEdicion):
+    """El render falló. El mensaje dice por qué."""
+
+
+def _f(x):
+    return f"{float(x):.3f}"
+
+
+# ----------------------------------------------------------------------------- piezas del grafo
+def _filtro_golpe(tipo, dur, intensidad, W, H):
+    """Filtro para un tramo YA recortado (su t empieza en 0). Devuelve cadena de filtros (V->V, mismo tamaño)."""
+    k = float(intensidad)
+    D = max(0.05, float(dur))
+    if tipo == "destello":
+        return f"eq=brightness='{0.85 * k:.3f}*max(0\\,1-t/{D:.3f})':eval=frame"
+    if tipo == "negro":
+        return "drawbox=c=black:t=fill"
+    if tipo == "vineta":
+        return f"vignette=angle={min(1.3, 0.45 + 0.35 * k):.3f}"
+    if tipo == "motion_blur":
+        n = max(2, min(8, int(round(3 * k)) + 1))
+        return f"tmix=frames={n}"
+    if tipo == "desenfoque":
+        r = max(2, int(10 * k * min(W, H) / 1080))
+        return f"boxblur={r}:1"
+    if tipo == "glitch":
+        s = max(2, int(10 * k * W / 1080))
+        return f"rgbashift=rh={s}:bh=-{s}:gv={max(1, s // 2)},noise=alls={int(18 * k)}:allf=t"
+    if tipo == "sacudida":
+        m = 1.0 + 0.08 * k
+        return (f"scale={int(W * m) // 2 * 2}:{int(H * m) // 2 * 2},"
+                f"crop={W}:{H}:x='(iw-ow)/2+(iw-ow)/2*sin(t*55)':y='(ih-oh)/2+(ih-oh)/2*cos(t*47)'")
+    if tipo == "zoom":
+        m = 1.0 + 0.25 * k
+        return f"scale={int(W * m) // 2 * 2}:{int(H * m) // 2 * 2},crop={W}:{H}"
+    if tipo == "zoom_golpe":
+        z = f"(1+{0.3 * k:.3f}*max(0\\,1-t/{D:.3f}))"
+        return (f"scale=w='trunc({W}*{z}/2)*2':h='trunc({H}*{z}/2)*2':eval=frame,"
+                f"crop={W}:{H}:(iw-{W})/2:(ih-{H})/2")
+    filtro = EL.FILTROS.get(tipo)
+    if filtro:
+        return filtro
+    raise ErrorRender(f"el motor no sabe dibujar el efecto «{tipo}»")
+
+
+def _y_texto(posicion, H):
+    return {"arriba": f"{int(H * 0.10)}", "centro": "(H-h)/2", "abajo": f"{int(H * 0.72)}"}.get(posicion, "(H-h)/2")
+
+
+def _png_texto(t, W, cache: Path) -> Path:
+    clave = hashlib.md5(json.dumps([t["texto"], t["tamano"], t["color"], t["fuente"], W]).encode()).hexdigest()[:12]
+    ruta = cache / f"txt_{clave}.png"
+    if not ruta.exists():
+        img = EL._texto_png(t["texto"], W, t["tamano"], t["color"], t["fuente"])
+        img.save(ruta)
+    return ruta
+
+
+def _lista_subtitulos(p: Proyecto, W, H, cache: Path) -> Path:
+    """Arma un archivo concat de ffmpeg: cada frase es un PNG W x 30% de H (transparente, texto centrado) con su
+    duración; los huecos son un PNG vacío. Así 300 frases son UNA entrada y un solo overlay."""
+    from PIL import Image
+    est = p.d.get("estilo_subtitulos") or {}
+    alto = int(H * 0.30) // 2 * 2
+    vacio = cache / f"sub_vacio_{W}x{alto}.png"
+    if not vacio.exists():
+        Image.new("RGBA", (W, alto), (0, 0, 0, 0)).save(vacio)
+    lineas, t = [], 0.0
+
+    def poner(ruta, dur):
+        ruta_s = str(ruta).replace("\\", "/").replace("'", "'\\''")
+        lineas.append(f"file '{ruta_s}'\nduration {dur:.3f}")
+
+    for s in sorted(p.pistas["subtitulos"], key=lambda x: x["en"]):
+        if s["en"] < t - 0.01:                                  # se pisa con la anterior: empieza al acabar ella
+            recorte = t - s["en"]
+            s = dict(s, en=t, dur=s["dur"] - recorte)
+            if s["dur"] < 0.05:
+                continue
+        if s["en"] > t + 0.001:
+            poner(vacio, s["en"] - t)
+        d = dict(texto=s["texto"], tamano=est.get("tamano", "mediano"), color=est.get("color", "blanco"),
+                 fuente=est.get("fuente", "anton"))
+        clave = hashlib.md5(json.dumps([d, W, alto]).encode()).hexdigest()[:12]
+        ruta = cache / f"sub_{clave}.png"
+        if not ruta.exists():
+            img = EL._texto_png(d["texto"], W, d["tamano"], d["color"], d["fuente"])
+            lienzo = Image.new("RGBA", (W, alto), (0, 0, 0, 0))
+            img.thumbnail((W, alto))
+            lienzo.alpha_composite(img, ((W - img.width) // 2, (alto - img.height) // 2))
+            lienzo.save(ruta)
+        poner(ruta, s["dur"])
+        t = s["en"] + s["dur"]
+    poner(vacio, max(0.1, p.duracion() - t + 0.5))
+    lineas.append(f"file '{str(vacio).replace(chr(92), '/')}'")       # el concat necesita repetir el último
+    lista = cache / "subtitulos.txt"
+    lista.write_text("ffconcat version 1.0\n" + "\n".join(lineas) + "\n", encoding="utf-8")
+    return lista
+
+
+def construir(p: Proyecto, escala=1.0, fps=None):
+    """-> (entradas [args], grafo str, duracion). Un input por clip / texto / música / sticker."""
+    clips = p.posiciones()
+    if not clips:
+        raise ErrorRender("el proyecto no tiene ningún clip de video: no hay nada que renderizar")
+    W, H = p.tamano(escala)
+    fps = fps or p.d.get("fps", 30)
+    total = p.duracion()
+    cache = p.carpeta / "cache"
+    cache.mkdir(exist_ok=True)
+    entradas, g = [], []
+    n_in = 0
+
+    def entrada(args):
+        nonlocal n_in
+        entradas.extend(args)
+        n_in += 1
+        return n_in - 1
+
+    # --- pista de video (+ su audio) ---------------------------------------------------------------------
+    vids, auds = [], []
+    for i, (c, _a, _b) in enumerate(clips):
+        m = p.d["medios"].get(c["medio"])
+        if not m or not Path(m["ruta"]).is_file():
+            raise ErrorRender(f"falta el video del clip {c['id']}: «{m['ruta'] if m else '?'}»")
+        vel = c.get("velocidad", 1.0)
+        largo = p.largo_clip(c)
+        k = entrada(["-ss", _f(c["desde"]), "-t", _f(c["hasta"] - c["desde"]), "-i", m["ruta"]])
+        g.append(f"[{k}:v]setpts=(PTS-STARTPTS)/{vel:.4f},fps={fps},format=yuv420p[vr{i}]")
+        g.append(EL.filtro_encuadre(W, H, p.d["relleno"], f"vr{i}", f"ve{i}", tag=f"q{i}"))
+        g.append(f"[ve{i}]trim=duration={_f(largo)},setpts=PTS-STARTPTS,settb=AVTB,format=yuv420p[v{i}]")
+        if m.get("audio"):
+            g.append(f"[{k}:a]asetpts=PTS-STARTPTS,aresample={SR},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                     f"{EL._atempo(vel)},volume={c.get('volumen', 1.0):.3f},apad,atrim=duration={_f(largo)}[a{i}]")
+        else:
+            g.append(f"anullsrc=r={SR}:cl=stereo,atrim=duration={_f(largo)},aformat=sample_fmts=fltp[a{i}]")
+        vids.append(f"v{i}")
+        auds.append(f"a{i}")
+
+    # unir clips: corte seco (concat) o transición (xfade / acrossfade)
+    cv, ca, acumulado = vids[0], auds[0], p.largo_clip(clips[0][0])
+    for i in range(1, len(clips)):
+        prev = clips[i - 1][0]
+        tr = prev.get("transicion")
+        nv, na = f"jv{i}", f"ja{i}"
+        if tr:
+            d = tr["dur"]
+            g.append(f"[{cv}][{vids[i]}]xfade=transition={TRANSICIONES[tr['tipo']]}:duration={_f(d)}:"
+                     f"offset={_f(acumulado - d)}[{nv}]")
+            g.append(f"[{ca}][{auds[i]}]acrossfade=d={_f(d)}[{na}]")
+            acumulado += p.largo_clip(clips[i][0]) - d
+        else:
+            g.append(f"[{cv}][{ca}][{vids[i]}][{auds[i]}]concat=n=2:v=1:a=1[{nv}][{na}]")
+            acumulado += p.largo_clip(clips[i][0])
+        cv, ca = nv, na
+
+    # --- efectos (cada uno solo en su tramo) --------------------------------------------------------------
+    for j, e in enumerate(p.pistas["efectos"]):
+        a, d = e["en"], min(e["dur"], total - e["en"])
+        fx = _filtro_golpe(e["tipo"], d, e.get("intensidad", 1.0), W, H)
+        g.append(f"[{cv}]split[fb{j}][fs{j}]")
+        g.append(f"[fs{j}]trim=start={_f(a)}:duration={_f(d)},setpts=PTS-STARTPTS,{fx},"
+                 f"setpts=PTS+{_f(a)}/TB[fx{j}]")
+        g.append(f"[fb{j}][fx{j}]overlay=0:0:eof_action=pass:enable='between(t,{_f(a)},{_f(a + d)})'[fo{j}]")
+        cv = f"fo{j}"
+
+    # --- stickers -----------------------------------------------------------------------------------------
+    for j, s in enumerate(p.pistas["stickers"]):
+        if not Path(s["ruta"]).is_file():
+            raise ErrorRender(f"falta la imagen del sticker {s['id']}: «{s['ruta']}»")
+        es_gif = s["ruta"].lower().endswith(".gif")
+        k = entrada((["-ignore_loop", "0"] if es_gif else ["-loop", "1", "-framerate", str(fps)])
+                    + ["-t", _f(s["dur"]), "-i", s["ruta"]])
+        ancho = max(8, int(W * s["escala"]) // 2 * 2)
+        g.append(f"[{k}:v]fps={fps},scale={ancho}:-2,format=rgba,setpts=PTS-STARTPTS+{_f(s['en'])}/TB[st{j}]")
+        g.append(f"[{cv}][st{j}]overlay=x='{s['x']:.4f}*W-w/2':y='{s['y']:.4f}*H-h/2':eof_action=pass:"
+                 f"enable='between(t,{_f(s['en'])},{_f(s['en'] + s['dur'])})'[so{j}]")
+        cv = f"so{j}"
+
+    # --- subtítulos: UNA sola entrada (secuencia de PNG del mismo tamaño con su duración) -------------------
+    if p.pistas["subtitulos"]:
+        k = entrada(["-f", "concat", "-safe", "0", "-i", str(_lista_subtitulos(p, W, H, cache))])
+        est = p.d.get("estilo_subtitulos") or {}
+        alto = int(H * 0.30) // 2 * 2
+        y = {"arriba": int(H * 0.06), "centro": (H - alto) // 2, "abajo": int(H * 0.64)}.get(
+            est.get("posicion", "abajo"), int(H * 0.64))
+        g.append(f"[{k}:v]format=rgba,setpts=PTS-STARTPTS[subs]")
+        g.append(f"[{cv}][subs]overlay=x=0:y={y}:eof_action=pass[sub]")
+        cv = "sub"
+
+    # --- textos -------------------------------------------------------------------------------------------
+    textos = list(p.pistas["texto"])
+    for j, t in enumerate(textos):
+        png = _png_texto(t, W, cache)
+        k = entrada(["-loop", "1", "-framerate", str(fps), "-t", _f(t["dur"]), "-i", str(png)])
+        fades = ""
+        if t.get("animacion", "fundido") == "fundido" and t["dur"] > 0.6:
+            fd = min(0.25, t["dur"] / 4)
+            fades = (f",fade=t=in:st=0:d={_f(fd)}:alpha=1,"
+                     f"fade=t=out:st={_f(t['dur'] - fd)}:d={_f(fd)}:alpha=1")
+        g.append(f"[{k}:v]format=rgba{fades},setpts=PTS-STARTPTS+{_f(t['en'])}/TB[tx{j}]")
+        g.append(f"[{cv}][tx{j}]overlay=x=(W-w)/2:y={_y_texto(t['posicion'], H)}:eof_action=pass:"
+                 f"enable='between(t,{_f(t['en'])},{_f(t['en'] + t['dur'])})'[to{j}]")
+        cv = f"to{j}"
+
+    # --- música -------------------------------------------------------------------------------------------
+    musicas = []
+    for j, m in enumerate(p.pistas["musica"]):
+        if not Path(m["ruta"]).is_file():
+            raise ErrorRender(f"falta el archivo de música «{m['ruta']}»")
+        d = min(m["dur"], total - m["en"])
+        k = entrada(["-ss", _f(m["desde"]), "-t", _f(d), "-i", m["ruta"]])
+        ms = int(m["en"] * 1000)
+        fi, fo = min(m.get("fade_in", 0), d / 2), min(m.get("fade_out", 0), d / 2)
+        cad = (f"[{k}:a]asetpts=PTS-STARTPTS,aresample={SR},aformat=sample_fmts=fltp:channel_layouts=stereo,"
+               f"volume={m['volumen']:.3f}")
+        if fi > 0:
+            cad += f",afade=t=in:st=0:d={_f(fi)}"
+        if fo > 0:
+            cad += f",afade=t=out:st={_f(d - fo)}:d={_f(fo)}"
+        g.append(cad + f",adelay={ms}:all=1[mu{j}]")
+        musicas.append((f"mu{j}", m.get("bajar_con_voz", False)))
+    if musicas:
+        bajar = [x for x, b in musicas if b]
+        partes = [ca]
+        if bajar:                                     # la voz del video manda: la música se agacha cuando hablan
+            g.append(f"[{ca}]asplit={len(bajar) + 1}[vz0]" + "".join(f"[vz{i + 1}]" for i in range(len(bajar))))
+            partes = ["vz0"]
+            for i, x in enumerate(bajar):
+                g.append(f"[{x}][vz{i + 1}]sidechaincompress=threshold=0.04:ratio=6:attack=15:release=350[{x}d]")
+        partes += [f"{x}d" if b else x for x, b in musicas]
+        g.append("".join(f"[{x}]" for x in partes) +
+                 f"amix=inputs={len(partes)}:duration=first:normalize=0[am]")
+        ca = "am"
+
+    g.append(f"[{cv}]format=yuv420p,trim=duration={_f(total)}[vout]")
+    # pico máximo -1 dB (regla del prompt). El AAC vuelve a subir los picos de forma irregular (medido: con
+    # límite 0.84 salía a -0.1 dB); con 0.66 (-3.6 dBFS) queda en -1.5 / -2.4 dB tras codificar
+    g.append(f"[{ca}]atrim=duration={_f(total)},alimiter=limit=0.66:level=false:attack=3:release=60[aout]")
+    return entradas, ";\n".join(g), total
+
+
+# ----------------------------------------------------------------------------- correr ffmpeg
+def _duracion(ruta):
+    try:
+        return info_medio(ruta)["dur"]
+    except ErrorEdicion:
+        return 0.0
+
+
+def _correr(p: Proyecto, salida: Path, escala, fps, video_args, progreso=None, timeout=3600):
+    entradas, grafo, total = construir(p, escala, fps)
+    salida = Path(salida)
+    salida.parent.mkdir(parents=True, exist_ok=True)
+    script = p.carpeta / "cache" / "grafo.txt"
+    script.write_text(grafo, encoding="utf-8")
+    tmp = salida.with_name(salida.stem + ".parcial" + salida.suffix)
+    cmd = ([FFMPEG, "-hide_banner", "-y", "-v", "error", "-nostats", "-progress", "pipe:1"] + entradas +
+           ["-/filter_complex", str(script), "-map", "[vout]", "-map", "[aout]"] + video_args +
+           ["-c:a", "aac", "-b:a", "192k", "-ar", str(SR), "-movflags", "+faststart", "-t", _f(total), str(tmp)])
+    t0 = time.time()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+                            errors="ignore")
+    import threading
+    err = []
+    hilo = threading.Thread(target=lambda: err.extend(proc.stderr.readlines()), daemon=True)
+    hilo.start()
+    for linea in proc.stdout:
+        m = re.match(r"out_time_us=(\d+)", linea.strip())
+        if m and progreso and total > 0:
+            try:
+                progreso(min(1.0, int(m.group(1)) / 1e6 / total))
+            except Exception:  # noqa: BLE001  (un callback roto no debe tumbar el render)
+                pass
+        if time.time() - t0 > timeout:
+            proc.kill()
+            raise ErrorRender(f"el render tardó más de {timeout // 60} minutos y lo detuve")
+    proc.wait()
+    hilo.join(5)
+    if proc.returncode != 0:
+        motivo = [x.strip() for x in err if x.strip()]
+        raise ErrorRender("ffmpeg falló: " + (" | ".join(motivo[-3:])[:400] if motivo else f"código {proc.returncode}"))
+    real = _duracion(tmp)
+    if real < total - 0.5:
+        raise ErrorRender(f"el video salió incompleto: dura {real:.1f}s y debía durar {total:.1f}s")
+    tmp.replace(salida)
+    return {"ruta": str(salida), "duracion": round(real, 2), "segundos_render": round(time.time() - t0, 1),
+            "tamano": p.tamano(escala)}
+
+
+def preview(p: Proyecto, progreso=None, salida=None) -> dict:
+    """Render rápido de baja resolución para mirar (o para que la IA lo revise)."""
+    W, H = p.tamano()
+    escala = PREVIEW_LADO / min(W, H)
+    destino = Path(salida) if salida else p.carpeta / "preview.mp4"
+    args = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p"]
+    return _correr(p, destino, escala, PREVIEW_FPS, args, progreso)
+
+
+def render_final(p: Proyecto, salida, progreso=None) -> dict:
+    """Render en calidad completa. Usa la tarjeta gráfica si hay (NVIDIA / Intel / AMD), si no el procesador."""
+    from tools.modo_amv import codificador
+    nombre, args = codificador()
+    r = None
+    try:
+        r = _correr(p, salida, 1.0, None, ["-c:v", nombre] + args + ["-pix_fmt", "yuv420p"], progreso)
+    except ErrorRender:
+        if nombre == "libx264":
+            raise
+        # la GPU falló a mitad: se reintenta con el procesador antes de rendirse
+        r = _correr(p, salida, 1.0, None, ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+                                            "-pix_fmt", "yuv420p"], progreso)
+        nombre = "libx264"
+    r["codificador"] = nombre
+    return r
+
+
+def captura(ruta_video, t, destino) -> str:
+    """Un cuadro del video en el segundo t (para revisar visualmente)."""
+    EL._correr(["-ss", _f(t), "-i", str(ruta_video), "-frames:v", "1", "-q:v", "3", str(destino)])
+    if not Path(destino).is_file():
+        raise ErrorRender(f"no pude sacar el cuadro del segundo {t}")
+    return str(destino)

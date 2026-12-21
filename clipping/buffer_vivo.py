@@ -19,7 +19,10 @@ from pathlib import Path
 
 import numpy as np
 
-from . import fuentes as F
+try:
+    from . import descargas as F
+except ImportError:
+    from . import fuentes as F
 from .deteccion import SR
 from .utilidades import ffmpeg
 

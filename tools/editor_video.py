@@ -45,10 +45,10 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageOps, ImageSequence
 
 from tools import biblioteca as BIB
-from tools import fuentes as F
+from tools import tipografias as F
 from tools import sfx as SFX
 from tools import stickers as ST
-from tools.estilo_motion import (_c, _escribir_wav, _ffmpeg, _leer_audio, _out_back, _out_cubic)
+from tools.utilidades_media import (_c, _escribir_wav, _ffmpeg, _leer_audio, _out_back, _out_cubic)
 
 try:
     from tools import efectos_video as FX
@@ -128,7 +128,7 @@ AMARILLO = (255, 219, 15)
 PALETA_COLOR = [(255, 235, 59), (255, 64, 200), (0, 229, 255), (255, 70, 70), (120, 255, 90), (255, 255, 255)]
 COLORES_CLAVE = [(64, 232, 120), (255, 138, 28), (255, 82, 130), (92, 200, 255)]
 NEON = [(255, 60, 60), (255, 225, 40), (80, 255, 120), (80, 170, 255), (255, 90, 220)]
-FUENTES_VAR = ["anton", "bebas", "abril", "cinzel", "bangers", "righteous", "russo", "audiowide", "bungee", "poppins_xb"]
+FUENTES_VAR = ["anton", "bebas", "abril", "cinzel", "luckiest", "tiltneon", "cormorant", "playfair", "pathway", "poppins_xb"]
 PALETA_VAR = [(255, 255, 255), (255, 235, 59), (255, 70, 70), (0, 229, 255), (255, 160, 30), (120, 255, 90), (255, 90, 190)]
 
 # Estilos listos: lo que NO pides aparte, se toma de aquí.
@@ -285,19 +285,19 @@ def detectar_tipo_video(ruta, palabras=None, vistas=None):
     pel = _contar(PISTAS_PELICULA)
 
     res = resumen_video(ruta, palabras)
-    if mc:
+    if len(mc) >= 2 or "minecraft" in mc:
         return {"tipo": "minecraft", "estilo_sugerido": "gameplay", "ritmo_sugerido": "rapido",
                 "confianza": min(0.98, 0.65 + 0.08 * len(mc)), "senales": mc}
-    if gta:
+    if len(gta) >= 2 or any(x in gta for x in ("gta", "gtav", "gta5", "fivem")):
         return {"tipo": "gta", "estilo_sugerido": "gameplay", "ritmo_sugerido": "normal",
                 "confianza": min(0.98, 0.65 + 0.08 * len(gta)), "senales": gta}
-    if len(gp) >= 1 and (len(gp) >= len(ani) and len(gp) >= len(pel)):
+    if len(gp) >= 2 and (len(gp) >= len(ani) and len(gp) >= len(pel)):
         return {"tipo": "gameplay", "estilo_sugerido": "gameplay", "ritmo_sugerido": "normal",
                 "confianza": min(0.92, 0.55 + 0.08 * len(gp)), "senales": gp}
-    if ani:
+    if len(ani) >= 2 or any(x in ani for x in ("anime", "manga")):
         return {"tipo": "anime", "estilo_sugerido": "accion", "ritmo_sugerido": "suave",
                 "confianza": min(0.95, 0.60 + 0.08 * len(ani)), "senales": ani}
-    if pel:
+    if len(pel) >= 2 or any(x in pel for x in ("pelicula", "trailer")):
         return {"tipo": "pelicula", "estilo_sugerido": "pelicula", "ritmo_sugerido": "suave",
                 "confianza": min(0.92, 0.58 + 0.08 * len(pel)), "senales": pel}
     if res["hablado"] and res["palabras_por_s"] >= 2.1:
@@ -363,6 +363,11 @@ def transcribir(ruta, progreso=None, idioma=None):
         w = str(p.get("word", "")).strip()
         if w:
             palabras.append({"w": w, "t0": float(p.get("start", 0)), "t1": float(p.get("end", 0))})
+    try:
+        from tools.letras import quitar_alucinaciones   # «¡suscríbete al canal!» que Whisper inventa con música
+        palabras = quitar_alucinaciones(palabras)
+    except Exception:  # noqa: BLE001
+        pass
     cache.write_text(json.dumps(palabras, ensure_ascii=False), encoding="utf-8")
     return palabras
 
@@ -619,7 +624,7 @@ def planear_memes(pal, total, llm_json, densidad="media"):
                "reacción: un GIF de reacción, una imagen meme, un emoji, o una nota de texto como «El man en el "
                "directo:». Devuelve SOLO JSON: "
                '{"memes":[{"t":segundo,"dur":entre 1.2 y 2.8,"tipo":"gif|imagen|emoji|nota","pantalla":true o false,'
-               '"query":"búsqueda en inglés para Giphy, 1 a 3 palabras (ej: confused, money rain, mind blown)",'
+               '"query":"búsqueda en inglés de un meme de reacción, 2 a 4 palabras (ej: confused meme face, troll face, spongebob laughing, shocked dog meme, cursed emoji)",'
                '"local":["palabras en español que podrían estar en el nombre de un archivo"],'
                '"texto":"leyenda corta en español en mayúsculas, o vacío","sfx":"palabra del sonido (risa, bruh, '
                'boom, wow, aplausos) o vacío","emoji":"risa|fuego|corazon|dinero|pregunta|exclamacion|flecha|estrella|"}]} '
@@ -655,13 +660,14 @@ _GIPHY = {}
 
 def _giphy_uno(consulta, pantalla):
     """Un GIF de Giphy para esa búsqueda (se queda en caché). None si no hay clave o falla."""
-    if not os.getenv("GIPHY_API_KEY") or not consulta:
+    if not ST.hay_clave() or not consulta:
         return None
     k = (consulta.lower(), pantalla)
     if k in _GIPHY and os.path.exists(_GIPHY[k]):
         return _GIPHY[k]
     try:
-        rutas = ST.buscar(consulta, 1, tendencia=False, solo_stickers=not pantalla, grande=pantalla)
+        rutas = ST.buscar(consulta, 1, tendencia=False, solo_stickers=False, grande=True) if pantalla else \
+            ST.buscar_reaccion(consulta, 1)            # meme de reacción cuadrado «tipo así»
     except Exception:  # noqa: BLE001
         return None
     if rutas:
@@ -818,6 +824,48 @@ def _pool_pegatinas(usar):
                 continue
             pool.append((r, set(nombre.split()), tipo))
     return pool
+
+
+def pegatinas_web(palabras, total, ocupados, semilla=0, cada=5.5, max_n=8, pocos_locales=True):
+    """
+    Memes de reacción «tipo así» buscados en internet (Giphy/KLIPY) según lo que se dice: «jaja» -> cara riéndose,
+    «miedo» -> meme asustado, «rico» -> meme de comida… Si casi no tienes stickers propios, rellena con memes
+    genéricos (troll face, cursed emoji, side eye). -> [(t0, dur, ruta)]
+    """
+    rnd = random.Random(semilla)
+    libres = lambda t: all(abs(t - o) > 2.4 for o in ocupados)        # noqa: E731
+    plan, ult = [], -99.0
+    for p in palabras or []:
+        t = float(p["t0"])
+        if not (0.8 <= t <= total - 2.0) or t - ult < cada * 0.7 or not libres(t):
+            continue
+        q = ST.reaccion_para(p["w"])
+        if q:
+            plan.append((t, q))
+            ult = t
+    if pocos_locales:                                  # huecos largos sin nada: un meme genérico
+        t = 2.0
+        while t < total - 2.5:
+            if libres(t) and all(abs(t - x[0]) > cada for x in plan):
+                plan.append((t, None))
+            t += cada + rnd.uniform(-0.8, 0.8)
+    plan.sort()
+    if len(plan) > max_n:                              # sin pasarse de descargas: repartidos en todo el video
+        paso = len(plan) / float(max_n)
+        plan = [plan[int(i * paso)] for i in range(max_n)]
+    ev, usadas = [], set()
+    for t, q in plan:
+        try:
+            rutas = ST.buscar_reaccion(q, 2)
+        except ST.SinClaveError:
+            break
+        except Exception:  # noqa: BLE001
+            continue
+        ruta = next((r for r in rutas if r not in usadas), None)
+        if ruta:
+            usadas.add(ruta)
+            ev.append((t, min(2.3, total - t - 0.2), ruta))
+    return ev
 
 
 def planear_pegatinas(palabras, total, pool, intervalo=7.0, semilla=0):
@@ -1325,6 +1373,8 @@ class Capas:
                     arr[..., 2] = np.roll(arr[..., 2], -dx, axis=1)
                     fr = Image.fromarray(arr)
                 break
+        for _ex in getattr(self, "extras", ()):
+            fr = _ex.pintar(fr, t) or fr
         return np.asarray(fr)
 
 
@@ -1445,11 +1495,11 @@ def mezclar_audio(voz, total, grupos, efectos, sonidos_usuario, musica, avisos, 
             m = _leer_audio(musica)
             if len(m):
                 m = np.tile(m, (int(np.ceil(n / len(m))), 1))[:n]
-                env = np.full(n, 0.20, np.float32)
+                env = np.full(n, float(os.getenv("LUNA_VOL_MUSICA", "0.34")), np.float32)
                 for g in grupos:
                     i0, i1 = int(max(0, g[0]["t0"] - 0.15) * SR), int(min(total, g[-1]["t1"] + 0.25) * SR)
                     if i1 > i0:
-                        env[i0:i1] = 0.09
+                        env[i0:i1] = float(os.getenv("LUNA_VOL_MUSICA_VOZ", "0.12"))
                 k = max(1, int(SR * 0.25))
                 env = np.convolve(env, np.ones(k, np.float32) / k, mode="same")
                 f = min(n // 2, int(SR * 1.5))
@@ -1518,12 +1568,12 @@ def _layout(formato, W, H, sw, sh, modo):
 
 
 def editar(ruta, formatos=("horizontal", "vertical"), subtitulos=True, ritmo=None, zoom=None,
-           stickers=True, sonidos=True, musica=None, titulo="", vertical_modo="blur", palabras=None,
+           stickers=True, stickers_web=True, sonidos=True, musica=None, titulo="", vertical_modo="blur", palabras=None,
            salida=None, progreso=None, semilla=None, minivideos=True, estilo_subs=None, solo_plan=False,
            rotar=0, espejo=False, estilo="auto", transiciones=None, filtro=None, emojis=None, etiquetas=None,
            broll=None, marca="", llm_json=None, generar_imagen=None, memes=None, mascota=None, vision=None, llm_vision=None,
            golpes=None, slowmo=None, efectos=None, ojos=None, sable=None, rastreador=None, nivel_accion="media",
-           posicion_subs=None, idioma=None, max_duracion=None, interactivo=False):
+           posicion_subs=None, idioma=None, max_duracion=None, interactivo=False, stickers_extra=None, capas_extra=None):
     """
     Edita un video tuyo. Si `interactivo=True` y `estilo` está en "auto" (sin `solo_plan` ni `max_duracion`),
     genera previews de ~30s y devuelve preguntas en vez de renderizar el video completo de golpe.
@@ -1645,8 +1695,8 @@ def editar(ruta, formatos=("horizontal", "vertical"), subtitulos=True, ritmo=Non
         d = e["dur"] / e["vel"] if e["tipo"] == "slowmo" else e["dur"]
         acc_out.append(dict(e, t0=t0, dur=max(0.3, min(d, total - t0 - 0.1))))
     if golpes and not any(e["tipo"] == "golpe" for e in acc_out):
-        cols, efs = ["rojo", "azul", "dorado"], ["onda", "brillo", "chispas"]
-        for i, tg in enumerate(FX.detectar_golpes(voz, SR, total)[: max(1, int(total / 2.5))]):
+        cols, efs = ["rojo", "azul", "dorado"], ["impacto", "rayos", "destello"]
+        for i, (tg, _fuerza) in enumerate(FX.detectar_golpes(voz, SR, total)[: max(1, int(total / 2.5))]):
             acc_out.append({"tipo": "golpe", "t0": tg, "dur": 0.7, "color": cols[i % 3], "efecto": efs[i % 3],
                             "sfx": "", "texto": "", "vel": 1.0})
     acc_out.sort(key=lambda e: e["t0"])
@@ -1654,7 +1704,7 @@ def editar(ruta, formatos=("horizontal", "vertical"), subtitulos=True, ritmo=Non
     for e in acc_out:
         col = e["color"]
         if e["tipo"] == "golpe":
-            shakes.append((e["t0"], 0.45, 0.014))
+            shakes.append((e["t0"], 0.45, 1.0))
             trans_acc.append((e["t0"], "flash:" + col))
             zooms = list(zooms) + [(e["t0"], 0.6, 1.14)]
             efectos_plan.append((e["t0"], 0.7, e["efecto"], col))
@@ -1672,6 +1722,7 @@ def editar(ruta, formatos=("horizontal", "vertical"), subtitulos=True, ritmo=Non
         vent_sable = [(0.0, total)]
     zooms = sorted(zooms)
     pool = _pool_pegatinas(bool(stickers))
+    pool += [(r, set(_n(Path(r).stem).split()), "gifs") for r in (stickers_extra or []) if os.path.exists(str(r))]
     if stickers == "tendencia":
         try:
             nuevos = ST.buscar("", 5, tendencia=True, solo_stickers=True)
@@ -1679,6 +1730,13 @@ def editar(ruta, formatos=("horizontal", "vertical"), subtitulos=True, ritmo=Non
         except Exception as e:  # noqa: BLE001
             avisos.append(f"No pude traer stickers en tendencia ({e.__class__.__name__}).")
     pegatinas = planear_pegatinas(pal, total, pool, semilla=semilla)
+    if stickers and stickers_web and ST.hay_clave() and not solo_plan:      # memes de reacción «tipo así»
+        try:
+            avisar("Buscando memes de reacción para lo que se dice…")
+            web = pegatinas_web(pal, total, [p[0] for p in pegatinas], semilla, pocos_locales=len(pool) < 6)
+            pegatinas = sorted(pegatinas + web)
+        except Exception as e:  # noqa: BLE001
+            avisos.append(f"No pude buscar memes de reacción en internet ({e.__class__.__name__}).")
     minis = planear_minivideos(pal, total, _pool_minivideos(bool(minivideos)), semilla=semilla)
     emo = planear_emojis(pal, total) if emojis and pal else []
     emo = [e for e in emo if not any(abs(e[0] - p[0]) < 1.6 for p in pegatinas)]
@@ -1930,6 +1988,10 @@ def editar(ruta, formatos=("horizontal", "vertical"), subtitulos=True, ritmo=Non
                       etiquetas=etiq, trans=trans, marca=marca, brolls=brolls_ok, memes_full=memes_full,
                       notas=notas, mascota=masc_img, env=env, shakes=shakes, efectos_vis=evs, rastreo=rastreo,
                       vent_ojos=vent_ojos, vent_sable=vent_sable)
+        capas.extras = []
+        for _x in (capas_extra or []):
+            _r = _x(linea, total) if callable(_x) else _x
+            capas.extras += list(_r) if isinstance(_r, (list, tuple)) else [_r]
         destino = os.path.join(salida or SALIDA, f"edit_{base}_{'v' if fmt == 'vertical' else 'h'}.mp4")
         grafo = _grafo(segs, True, False, _filtro_formato(sw, sh, W, H, vertical_modo), pre)
         dec_err = tempfile.TemporaryFile()
@@ -2123,7 +2185,7 @@ def generar_preview_estilos(ruta, estilos=("tiktok", "gameplay", "accion", "meme
             if archivo and os.path.exists(archivo):
                 destino_prev = carpeta / f"preview_{st_nombre}_{Path(ruta).stem[:25]}_{formato[:1]}.mp4"
                 if str(destino_prev) != archivo:
-                    shutil.replace(archivo, destino_prev)
+                    shutil.move(archivo, str(destino_prev))
                 previews[st_nombre] = str(destino_prev)
     finally:
         if clip_muestra_tmp and os.path.exists(clip_muestra_tmp):

@@ -1,16 +1,16 @@
 PySide6
 groq
 python-dotenv
-moviepy
 pillow
 numpy
 requests
 edge-tts
 opencv-python
-# --- Clipping ---
-yt-dlp
-chat-downloader
-websocket-client
-TikTokLive
-faster-whisper
-scikit-image
+imageio-ffmpeg
+rembg[cpu]          # recorta al personaje para poner las palabras detrás (AMV)
+# Clipping (más adelante):  pip install -r clipping/requirements_clipping.txt
+
+# --- Opcional ---
+# Separar las voces del video (gritos del anime limpios encima del beat), ~1 GB:
+#   pip install demucs
+# Letras animadas: instalar Node.js LTS (https://nodejs.org). Intro 3D: instalar Blender (https://blender.org).

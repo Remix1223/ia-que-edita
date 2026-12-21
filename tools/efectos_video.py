@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
-MODELO_VISION = "meta-llama/llama-4-scout-17b-16e-instruct"
+MODELO_VISION = os.getenv("MODELO_VISION", "meta-llama/llama-4-scout-17b-16e-instruct")
 
 EFECTOS_PROC = {"destello", "rayos", "impacto", "aura", "destellos", "velocidad"}
 
@@ -163,7 +163,7 @@ def ver_video(ruta, dur, llm_vision, ffmpeg_bin, avisar=None, cache_dir=None):
     if avisar:
         avisar("Analizando escenas del video para detectar momentos clave…")
 
-    n_muestras = min(14, max(4, int(dur // 4)))
+    n_muestras = min(5, max(3, int(dur // 4)))
     tiempos = [round((i + 0.5) * dur / n_muestras, 2) for i in range(n_muestras)]
     imgs_b64 = []
     validos = []
@@ -334,8 +334,8 @@ class Rastreador:
     """
 
     def __init__(self, ojos=None, sable=None, carpeta_modelos=None):
-        self.ojos = color_de(ojos) if ojos else None
-        self.sable = color_de(sable) if sable else None
+        self.ojos = (ojos if isinstance(ojos, tuple) else color_de(ojos)) if ojos else None
+        self.sable = (sable if isinstance(sable, tuple) else color_de(sable)) if sable else None
         self.ok = bool(self.ojos or self.sable)
         self.motivo = "" if self.ok else "Sin efectos de rastreo activos."
 

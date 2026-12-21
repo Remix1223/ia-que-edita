@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QPointF, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QPushButton, QSlider, QSpinBox,
                                QVBoxLayout, QWidget)
 
@@ -25,7 +25,11 @@ from . import CARPETA_CLIPS, CARPETA_TRABAJO, LOG
 from . import buffer_vivo as BV
 from . import chat as CH
 from . import disenos as DS
-from . import fuentes as F
+try:
+    from . import descargas as F
+except ImportError:
+    from . import fuentes as F
+from . import galeria as G
 from . import pipeline as P
 from . import subtitulos as SB
 from . import transcripcion as TR
@@ -36,15 +40,37 @@ ORO = "#F0BC4E"
 FONDO = "#0B1410"
 
 
+def _al_salir():
+    """Al cerrar Luna con algo trabajando: se espera un poco y se corta limpio (sin 'QThread destroyed')."""
+    for h in list(Trabajo.vivos):
+        if h.isRunning():
+            h.wait(1500)
+        if h.isRunning():
+            h.terminate()
+            h.wait(1000)
+    try:
+        P.borrar_temporales()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class Trabajo(QThread):
     """Corre una función larga sin congelar la ventana."""
     avance = Signal(str)
     listo = Signal(object)
     fallo = Signal(str)
 
+    vivos = []          # se guardan aquí para que Python no los borre mientras trabajan
+
     def __init__(self, fn, *a, **kw):
         super().__init__()
         self.fn, self.a, self.kw = fn, a, kw
+        Trabajo.vivos.append(self)
+        self.finished.connect(lambda: Trabajo.vivos.remove(self) if self in Trabajo.vivos else None)
+        app = QApplication.instance()
+        if app is not None and not getattr(app, "_clipping_cierre", False):
+            app._clipping_cierre = True
+            app.aboutToQuit.connect(_al_salir)
 
     def run(self):
         import inspect
@@ -104,6 +130,21 @@ class LineaTiempo(QWidget):
             p.drawPath(ruta)
 
 
+try:                                            # reproductor de video (galería y vista previa que se mueve)
+    from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+    from PySide6.QtMultimediaWidgets import QVideoWidget
+
+    class VideoTocable(QVideoWidget):
+        tocado = Signal(float, float)
+
+        def mousePressEvent(self, e):
+            self.tocado.emit(e.position().x(), e.position().y())
+            super().mousePressEvent(e)
+    HAY_VIDEO = True
+except Exception:  # noqa: BLE001
+    HAY_VIDEO = False
+
+
 class PanelClipping(QWidget):
     aviso_vivo = Signal(float, str)
 
@@ -117,6 +158,11 @@ class PanelClipping(QWidget):
         self.buffer, self.monitor, self.chat_vivo = None, None, None
         self._hilos = []
         self._vista_pendiente = False
+        self._gal_pendiente = None
+        self._buscando_grabado, self._t_grabado = False, 0.0
+        self.modo_vista = "galeria"        # "galeria" (muchos diseños a la vez) o "vista" (el elegido, en grande)
+        self.combos = []                   # [(diseno, letra)] de la galería que se está viendo
+        self.pag_tipo, self.pag_n = "disenos", 0
         self.setWindowTitle("Luna · Clipping")
         self.setStyleSheet(f"""QWidget{{background:{FONDO};color:#EAF2EC;font-size:13px}}
             QLineEdit,QComboBox,QSpinBox,QListWidget{{background:#13211A;border:1px solid #24402F;border-radius:8px;padding:6px}}
@@ -127,24 +173,107 @@ class PanelClipping(QWidget):
             QListWidget::item:selected{{background:#2A4A33}}""")
         self._ui()
         self.aviso_vivo.connect(self._al_detectar_vivo)
+        self.reloj_vivo = QTimer(self, interval=5000)
+        self.reloj_vivo.timeout.connect(self._msg_vivo)
         self.temporizador = QTimer(self, singleShot=True, interval=250)
         self.temporizador.timeout.connect(self._refrescar_vista)
 
     # ------------------------------------------------------------------ interfaz
     def _ui(self):
-        raiz = QHBoxLayout(self)
-        izq, der = QVBoxLayout(), QVBoxLayout()
-        raiz.addLayout(izq, 5)
-        raiz.addLayout(der, 4)
+        """Pantalla simple: link -> Sacar clips -> tocas un clip -> ves los diseños moviéndose -> Guardar.
+        Todo lo demás está en «⚙️ Más opciones» (escondido)."""
+        raiz = QVBoxLayout(self)
 
+        # --- arriba: el link y UN botón
         fila = QHBoxLayout()
-        self.entrada = QLineEdit(placeholderText="Pega un link (YouTube, Twitch, Kick, TikTok…, en vivo o grabado) o elige un archivo")
-        b_arch = QPushButton("Archivo…")
+        self.entrada = QLineEdit(placeholderText="Pega el link (YouTube, Twitch, Kick, TikTok… grabado o en vivo) "
+                                                 "o elige un archivo")
+        self.entrada.returnPressed.connect(self.analizar)
+        b_arch = QPushButton("📁 Archivo")
         b_arch.clicked.connect(self._elegir_archivo)
-        self.b_analizar = QPushButton("Analizar", objectName="oro")
+        self.b_analizar = QPushButton("✂️  Sacar clips", objectName="oro")
+        self.b_analizar.setMinimumWidth(150)
         self.b_analizar.clicked.connect(self.analizar)
+        self.b_vivo = QPushButton("● Grabar directo")
+        self.b_vivo.clicked.connect(self._alternar_vivo)
+        self.b_vivo.setVisible(False)                 # solo aparece («■ Parar directo») cuando sigues un directo
         fila.addWidget(self.entrada, 1), fila.addWidget(b_arch), fila.addWidget(self.b_analizar)
-        izq.addLayout(fila)
+        fila.addWidget(self.b_vivo)
+        raiz.addLayout(fila)
+        self.estado = QLabel("Pega un link y toca «Sacar clips». Te muestro los mejores momentos con distintos diseños.")
+        self.estado.setWordWrap(True)
+        raiz.addWidget(self.estado)
+
+        cuerpo = QHBoxLayout()
+        raiz.addLayout(cuerpo, 1)
+
+        # --- izquierda: los mejores momentos
+        izq = QVBoxLayout()
+        t = QLabel("Mejores momentos")
+        t.setStyleSheet(f"color:{ORO};font-weight:700;font-size:15px")
+        izq.addWidget(t)
+        self.lista = QListWidget()
+        self.lista.setIconSize(QSize(54, 96))
+        self.lista.currentRowChanged.connect(self._elegir_fila)
+        izq.addWidget(self.lista, 1)
+        cuerpo.addLayout(izq, 2)
+
+        # --- derecha: los diseños moviéndose + guardar
+        der = QVBoxLayout()
+        if HAY_VIDEO:
+            self.vista = VideoTocable()
+            self.vista.tocado.connect(self._tocar_vista)
+            self.reproductor, self.audio = QMediaPlayer(self), QAudioOutput(self)
+            self.audio.setVolume(0.6)
+            self.reproductor.setAudioOutput(self.audio)
+            self.reproductor.setVideoOutput(self.vista)
+            try:
+                self.reproductor.setLoops(QMediaPlayer.Loops.Infinite)
+            except Exception:  # noqa: BLE001
+                self.reproductor.mediaStatusChanged.connect(
+                    lambda st: self.reproductor.play() if st == QMediaPlayer.EndOfMedia else None)
+            self._rango = None                        # (inicio, fin) cuando se ve el momento original
+            self.reproductor.positionChanged.connect(self._vigilar_rango)
+            self.reproductor.errorOccurred.connect(
+                lambda _e, txt="": self.ayuda_vista.setText(f"⚠ No pude reproducir aquí: {txt or self.reproductor.errorString()}"))
+        else:
+            self.vista = QLabel("")
+            self.vista.setAlignment(Qt.AlignCenter)
+        self.vista.setMinimumSize(240, 300)
+        self.vista.setStyleSheet("background:#050A07;border:1px solid #24402F;border-radius:12px")
+        der.addWidget(self.vista, 1)
+        self.ayuda_vista = QLabel("Toca un momento y aquí lo ves con muchos diseños a la vez. Nada se guarda hasta que toques «Guardar clip».")
+        self.ayuda_vista.setWordWrap(True)
+        self.ayuda_vista.setStyleSheet(f"color:{ORO};font-size:14px")
+        der.addWidget(self.ayuda_vista)
+        fb = QHBoxLayout()
+        self.b_gal = QPushButton("🎨 Ver diseños")
+        self.b_gal.setToolTip("Tu clip con 12 diseños y tipos de letra a la vez")
+        self.b_gal.clicked.connect(lambda: self._galeria("disenos", nueva=True))
+        self.b_otros = QPushButton("🔄 Otros diseños")
+        self.b_otros.setToolTip("12 combinaciones nuevas de diseño + letra (tócalo las veces que quieras)")
+        self.b_otros.clicked.connect(lambda: self._galeria("mezcla"))
+        self.b_exp = QPushButton("⬇️  Guardar clip", objectName="oro")
+        self.b_exp.clicked.connect(lambda: self._exportar())
+        b_todos = QPushButton("Guardar todos")
+        b_todos.setToolTip("Todos los momentos con el diseño elegido")
+        b_todos.clicked.connect(self._exportar_todos)
+        for w in (self.b_gal, self.b_otros, self.b_exp, b_todos):
+            fb.addWidget(w)
+        der.addLayout(fb)
+        cuerpo.addLayout(der, 3)
+
+        # --- ⚙️ más opciones (escondido)
+        self.b_mas = QPushButton("⚙️ Más opciones")
+        self.b_mas.setCheckable(True)
+        self.b_mas.setStyleSheet("QPushButton{background:transparent;border:none;color:#8FB39C;text-align:left}")
+        raiz.addWidget(self.b_mas, 0, Qt.AlignLeft)
+        self.avanzado = QWidget()
+        self.avanzado.setVisible(False)
+        self.b_mas.toggled.connect(self.avanzado.setVisible)
+        av = QVBoxLayout(self.avanzado)
+        av.setContentsMargins(0, 0, 0, 0)
+        raiz.addWidget(self.avanzado)
 
         aj = QHBoxLayout()
         self.n_clips = QSpinBox(minimum=0, maximum=80, value=0, specialValueText="Auto")
@@ -159,22 +288,52 @@ class PanelClipping(QWidget):
         for w in (QLabel("Clips:"), self.n_clips, self.dur_min, self.dur_max, self.usar_voz, self.orden):
             aj.addWidget(w)
         aj.addStretch(1)
-        izq.addLayout(aj)
+        av.addLayout(aj)
 
-        self.estado = QLabel("Listo.")
-        self.estado.setWordWrap(True)
-        izq.addWidget(self.estado)
+        f1 = QHBoxLayout()
+        self.c_diseno = QComboBox()
+        for k, v in DS.DISENOS.items():
+            self.c_diseno.addItem(DS.NOMBRES.get(k, k.capitalize()), k)
+            self.c_diseno.setItemData(self.c_diseno.count() - 1, v, Qt.ToolTipRole)
+        self.c_subs = QComboBox()
+        for k in SB.ESTILOS:
+            self.c_subs.addItem("Letra: " + SB.nombre(k), k)
+        self.c_pos = QComboBox()
+        for k, v in (("abajo", "Subs abajo"), ("centro", "Subs al centro"), ("arriba", "Subs arriba")):
+            self.c_pos.addItem(v, k)
+        self.k_subs = QCheckBox("Subtítulos")
+        self.k_subs.setChecked(True)
+        self.k_sonido = QCheckBox("Sonido")
+        self.k_sonido.setChecked(True)
+        if HAY_VIDEO:
+            self.k_sonido.toggled.connect(lambda v: self.audio.setMuted(not v))
+        self.k_cam = QCheckBox("Cámara auto")
+        self.k_cam.setToolTip("Busca la cara del streamer para armar «Dividido» y centrar «Enfoque»")
+        self.k_cam.setChecked(True)
+        self.k_cam.toggled.connect(lambda _: self._poner_clip(self.clip_actual) if self.clip_actual else None)
+        b_letras = QPushButton("🔤 Más letras")
+        b_letras.setToolTip("Tu diseño elegido con 12 tipos de letra distintos")
+        b_letras.clicked.connect(lambda: self._galeria("letras"))
+        b_tit = QPushButton("Título + hashtags")
+        b_tit.clicked.connect(self._titulo)
+        for w in (self.c_diseno, self.c_subs, self.c_pos, self.k_subs, self.k_sonido, self.k_cam, b_letras, b_tit):
+            f1.addWidget(w)
+        av.addLayout(f1)
+        f2 = QHBoxLayout()
+        f2.addWidget(QLabel("Foco del recorte (izq ↔ der)"))
+        self.foco = QSlider(Qt.Horizontal, minimum=0, maximum=100, value=50)
+        f2.addWidget(self.foco, 1)
+        av.addLayout(f2)
+        for w in (self.c_diseno, self.c_subs, self.c_pos):
+            w.currentIndexChanged.connect(self._pedir_vista)
+        self.k_subs.toggled.connect(self._pedir_vista)
+        self.foco.valueChanged.connect(self._pedir_vista)
+
         self.tiempo = LineaTiempo()
         self.tiempo.elegido.connect(self._seleccionar_clip)
-        izq.addWidget(self.tiempo)
-        self.lista = QListWidget()
-        self.lista.setIconSize(QSize(54, 96))
-        self.lista.currentRowChanged.connect(self._elegir_fila)
-        izq.addWidget(self.lista, 1)
+        av.addWidget(self.tiempo)
 
         vivo = QHBoxLayout()
-        self.b_vivo = QPushButton("● Grabar directo")
-        self.b_vivo.clicked.connect(self._alternar_vivo)
         self.b_atras = QPushButton("Clipear lo que acaba de pasar")
         self.b_atras.clicked.connect(self._clipear_atras)
         self.b_atras.setEnabled(False)
@@ -185,79 +344,32 @@ class PanelClipping(QWidget):
         self.b_grabado.setToolTip("Une todo el buffer y saca los mejores clips como en un video normal")
         self.b_grabado.clicked.connect(self._analizar_grabado)
         self.b_grabado.setEnabled(False)
-        for w in (self.b_vivo, self.min_buffer, self.b_atras, self.seg_atras, self.b_grabado):
-            vivo.addWidget(w)
-        izq.addLayout(vivo)
-        auto = QHBoxLayout()
         self.k_auto = QCheckBox("Clipear automático")
         self.k_auto.setChecked(True)
-        self.k_autoexp = QCheckBox("y exportar solo")
+        self.k_autoexp = QCheckBox("y guardar solo")
         self.k_voz = QCheckBox("Luna me avisa")
         self.k_voz.setChecked(True)
         self.espera = QSpinBox(minimum=10, maximum=600, value=45, prefix="cada ≥ ", suffix=" s")
         self.sens = QComboBox()
         self.sens.addItems(["Sensibilidad media", "Alta (más clips)", "Baja (solo lo mejor)"])
-        for w in (self.k_auto, self.k_autoexp, self.k_voz, self.espera, self.sens):
-            auto.addWidget(w)
-        izq.addLayout(auto)
-
-        # derecha: vista previa en vivo
-        self.vista = QLabel("Elige un clip para ver el diseño")
-        self.vista.setAlignment(Qt.AlignCenter)
-        self.vista.setMinimumSize(300, 530)
-        self.vista.setStyleSheet("background:#050A07;border:1px solid #24402F;border-radius:12px")
-        der.addWidget(self.vista, 1)
-        self.t_slider = QSlider(Qt.Horizontal)
-        self.t_slider.valueChanged.connect(self._pedir_vista)
-        der.addWidget(self.t_slider)
-
-        f1 = QHBoxLayout()
-        self.c_diseno = QComboBox()
-        for k, v in DS.DISENOS.items():
-            self.c_diseno.addItem(k.capitalize(), k)
-            self.c_diseno.setItemData(self.c_diseno.count() - 1, v, Qt.ToolTipRole)
-        self.c_subs = QComboBox()
-        for k in SB.ESTILOS:
-            self.c_subs.addItem("Subtítulos: " + k, k)
-        self.k_subs = QCheckBox("Subs")
-        self.k_subs.setChecked(True)
-        self.k_cam = QCheckBox("Cámara auto")
-        self.k_cam.setToolTip("Busca la cara del streamer para armar «Dividido» y centrar «Enfoque»")
-        self.k_cam.setChecked(True)
-        self.k_cam.toggled.connect(lambda _: self._poner_clip(self.clip_actual) if self.clip_actual else None)
-        for w in (self.c_diseno, self.c_subs, self.k_subs, self.k_cam):
-            f1.addWidget(w)
-        der.addLayout(f1)
-        self.foco = QSlider(Qt.Horizontal, minimum=0, maximum=100, value=50)
-        der.addWidget(QLabel("Foco del recorte (izq ↔ der)"))
-        der.addWidget(self.foco)
-        for w in (self.c_diseno, self.c_subs):
-            w.currentIndexChanged.connect(self._pedir_vista)
-        self.k_subs.toggled.connect(self._pedir_vista)
-        self.foco.valueChanged.connect(self._pedir_vista)
-
+        for w in (QLabel("Directo:"), self.min_buffer, self.b_atras, self.seg_atras, self.b_grabado, self.k_auto,
+                  self.k_autoexp, self.k_voz, self.espera, self.sens):
+            vivo.addWidget(w)
+        vivo.addStretch(1)
+        av.addLayout(vivo)
         self.info = QLabel("")
         self.info.setWordWrap(True)
-        der.addWidget(self.info)
-        fb = QHBoxLayout()
-        b_tit = QPushButton("Título + hashtags")
-        b_tit.clicked.connect(self._titulo)
-        self.b_exp = QPushButton("Exportar clip", objectName="oro")
-        self.b_exp.clicked.connect(lambda: self._exportar())
-        b_todos = QPushButton("Exportar todos")
-        b_todos.clicked.connect(self._exportar_todos)
-        for w in (b_tit, self.b_exp, b_todos):
-            fb.addWidget(w)
-        der.addLayout(fb)
+        av.addWidget(self.info)
 
     # ------------------------------------------------------------------ utilidades
     def _msg(self, t):
         self.estado.setText(t)
+        self._t_msg = time.time()
 
     def _correr(self, fn, *a, al_terminar=None, **kw):
         h = Trabajo(fn, *a, **kw)
         h.avance.connect(self._msg)
-        h.fallo.connect(lambda e: self._msg("⚠ " + e))
+        h.fallo.connect(lambda e: None if str(e).startswith("EnVivo") else self._msg("⚠ " + e))
         if al_terminar:
             h.listo.connect(al_terminar)
         h.finished.connect(lambda: self._hilos.remove(h) if h in self._hilos else None)
@@ -266,7 +378,13 @@ class PanelClipping(QWidget):
         return h
 
     def _opc(self):
-        o = {"foco": self.foco.value() / 100, "subtitulos": self.k_subs.isChecked()}
+        o = {"foco": self.foco.value() / 100, "subtitulos": self.k_subs.isChecked(),
+             "posicion_subs": self.c_pos.currentData() or "abajo"}
+        if self.clip_actual is not None:
+            try:
+                o["titulo"] = P.titulo_de(self.clip_actual, self._fuente(self.clip_actual)[1])
+            except Exception:  # noqa: BLE001
+                pass
         if self.k_cam.isChecked() and self._cam_info:
             o["cam"], o["foco"] = self._cam_info["cam"], self._cam_info["foco"]
         return o
@@ -292,7 +410,8 @@ class PanelClipping(QWidget):
         self.lista.clear()
         for c in orden:
             marca = "🔴 " if c.en_vivo else ""
-            it = QListWidgetItem(f"{marca}{c.puntaje:.0f} pts  ·  {mmss(c.inicio)}–{mmss(c.fin)}  ·  {c.dur:.0f} s\n{c.titulo or c.razon}")
+            it = QListWidgetItem(f"{marca}{mmss(c.inicio)}–{mmss(c.fin)}  ·  {c.dur:.0f} s  ·  {c.puntaje:.0f} pts\n"
+                                 f"{c.titulo or c.razon}")
             if c.miniatura and os.path.exists(c.miniatura):
                 it.setIcon(QIcon(c.miniatura))
             it.setData(Qt.UserRole, c)
@@ -316,13 +435,10 @@ class PanelClipping(QWidget):
     def _poner_clip(self, c):
         self.clip_actual = c
         self.tiempo.seleccionar(c)
-        self.t_slider.blockSignals(True)
-        self.t_slider.setRange(0, max(1, int(c.dur * 10) - 1))
-        self.t_slider.setValue(min(15, self.t_slider.maximum()))
-        self.t_slider.blockSignals(False)
         self.info.setText(f"{c.titulo or '(sin título aún)'}\nDuración {c.dur:.0f} s · {c.razon}")
         self._cam_info = None
-        self._pedir_vista()
+        self._ver_original(c)
+        self._galeria("disenos", nueva=True)
         if self.k_cam.isChecked():
             video, _ = self._fuente(c)
 
@@ -333,14 +449,23 @@ class PanelClipping(QWidget):
                 if c is self.clip_actual and info:
                     self._cam_info = info
                     self.info.setText(self.info.text() + f"\nCámara detectada ✔ (confianza {info['confianza']:.0%})")
-                    self._pedir_vista()
+                    if self.modo_vista == "vista":
+                        self._pedir_vista()
             self._correr(buscar, al_terminar=fin)
 
     # ------------------------------------------------------------------ analizar un video / link
-    def analizar(self):
-        e = self.entrada.text().strip().strip('"')
+    def analizar(self, ruta=None, auto=False):
+        e = ruta or self.entrada.text().strip().strip('"')
         if not e:
             self._msg("Pega un link o elige un archivo.")
+            return
+        if not ruta and self.buffer is not None:       # ya sigo un directo: saco lo mejor de lo grabado
+            seg = self.buffer.segundos_guardados()
+            if seg < 60:
+                self._msg(f"🔴 Estoy grabando el directo (llevo {seg} s). Al minuto y medio saco los mejores "
+                          "momentos SOLA; no tienes que tocar nada más.")
+                return
+            self._analizar_grabado()
             return
         self.b_analizar.setEnabled(False)
         self._msg("Empezando…")
@@ -353,58 +478,191 @@ class PanelClipping(QWidget):
         def fin(res):
             self.b_analizar.setEnabled(True)
             self.res = res
+            for c in res["clips"]:                       # cada clip recuerda de qué archivo salió
+                if not c.fuente:
+                    c.fuente, c.palabras = res["video"]["ruta"], res["palabras"]
             self.clips = [c for c in self.clips if c.en_vivo] + list(res["clips"])
             self.tiempo.poner(res["linea"], res["clips"])
             self._llenar_lista()
             extra = ("con chat" if res["con_chat"] else "sin chat") + (", con voz" if res["con_voz"] else ", sin voz")
-            self._msg(f"{len(res['clips'])} clips en «{res['video']['titulo']}» ({extra}). "
-                      "Toca cualquiera para ver su diseño.")
-            if self.lista.count():
+            if self.buffer is not None:
+                self._msg(f"🔴 {len(res['clips'])} mejores momentos de lo grabado. Tócalos para ver los diseños; "
+                          "sigo buscando más cada 4 min.")
+            else:
+                self._msg(f"{len(res['clips'])} clips en «{res['video']['titulo']}» ({extra}). "
+                          "Toca cualquiera para ver su diseño.")
+            if self.lista.count() and not (auto and self.clip_actual is not None):
                 self.lista.setCurrentRow(0)
 
         h = self._correr(trabajo, al_terminar=fin)
         h.fallo.connect(lambda _: self.b_analizar.setEnabled(True))
         h.fallo.connect(lambda m: self._si_es_directo(m, e))
+        return h
 
     def _si_es_directo(self, msg, url):
         if "EnVivo" in msg and not self.buffer:
-            self._msg("Ese link es un directo en vivo: empiezo a seguirlo y a clipear.")
+            self._msg("🔴 Ese link es un directo EN VIVO: me conecto, lo voy grabando y te saco los momentos fuertes…")
             self._alternar_vivo()
 
-    # ------------------------------------------------------------------ vista previa
+    def _msg_vivo(self):
+        """Cada 5 s, mientras sigo un directo: cuánto llevo grabado y cuántos momentos van."""
+        if not self.buffer:
+            self.reloj_vivo.stop()
+            return
+        seg = self.buffer.segundos_guardados()
+        espera = 240 if self._t_grabado else 0          # la primera a los 90 s, luego cada 4 min
+        if seg >= 90 and not self._buscando_grabado and time.time() - self._t_grabado >= espera:
+            self._analizar_grabado(auto=True)
+            return
+        if time.time() - getattr(self, "_t_msg", 0) < 10:       # no tapo un mensaje recién puesto
+            return
+        n = len(self.clips)
+        txt = (f"🔴 Grabando el directo · {seg // 60}:{seg % 60:02d} guardados · {n} momento(s) encontrados. ")
+        if seg < 90:
+            txt += f"Saco los primeros mejores momentos en {90 - seg} s, sola."
+        elif self._t_grabado:
+            falta = max(0, int(240 - (time.time() - self._t_grabado)))
+            txt += f"Vuelvo a buscar en {falta // 60}:{falta % 60:02d} (o toca «Sacar clips de lo grabado»)."
+        self.estado.setText(txt)
+
+    # ------------------------------------------------------------------ galería y vista previa (se reproducen)
+    def _vigilar_rango(self, pos):
+        """Mientras se ve el momento original, se repite solo ese pedazo del video."""
+        if not self._rango:
+            return
+        ini, fin = self._rango
+        if pos < ini * 1000 - 800 or pos > fin * 1000:
+            self.reproductor.setPosition(int(ini * 1000))
+
+    def _ver_original(self, c):
+        """Al instante: el momento tal cual, del video ya bajado (sin crear ningún archivo)."""
+        if not HAY_VIDEO:
+            return
+        video, _ = self._fuente(c)
+        self.modo_vista = "original"
+        self._rango = (c.inicio, c.fin) if not c.fuente else (0.0, c.dur)
+        self.reproductor.stop()
+        self.reproductor.setSource(QUrl.fromLocalFile(str(video)))
+        self.reproductor.setPosition(int(self._rango[0] * 1000))
+        self.reproductor.play()
+
+    def _poner_video(self, ruta):
+        if HAY_VIDEO:
+            self._rango = None
+            self.reproductor.stop()
+            self.reproductor.setSource(QUrl.fromLocalFile(str(ruta)))
+            self.reproductor.play()
+        else:                                           # sin QtMultimedia: un cuadro fijo
+            png = str(Path(ruta).with_suffix(".png"))
+            import subprocess
+            from .utilidades import ffmpeg
+            subprocess.run([ffmpeg(), "-v", "error", "-y", "-ss", "2", "-i", str(ruta), "-frames:v", "1", png],
+                           capture_output=True)
+            pm = QPixmap(png)
+            if not pm.isNull():
+                self.vista.setPixmap(pm.scaled(self.vista.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def _ocupado(self, marca):
+        return any(getattr(h, marca, False) and h.isRunning() for h in self._hilos)
+
+    def _galeria(self, tipo="disenos", nueva=False):
+        """Arma la galería: el clip con 12 diseños/letras a la vez. Tocar otra vez el mismo botón = página siguiente."""
+        clip = self.clip_actual
+        if not clip:
+            self._msg("Primero elige un clip de la lista.")
+            return
+        if not nueva and tipo == self.pag_tipo and self.modo_vista == "galeria":
+            self.pag_n += 1
+        elif nueva or tipo != self.pag_tipo:
+            self.pag_n = 0
+        self.pag_tipo = tipo
+        if self._ocupado("es_galeria"):
+            self._gal_pendiente = tipo
+            return
+        self._gal_pendiente = None
+        combos = G.pagina(tipo, self.c_diseno.currentData(), self.c_subs.currentData(), semilla=self.pag_n)
+        video, pal = self._fuente(clip)
+        opc = self._opc()
+        nombres = {"disenos": "diseños", "letras": "tipos de letra", "mezcla": "combinaciones"}
+        espera = f"⏳ Armando {len(combos)} {nombres.get(tipo, 'diseños')}…"
+        if self.modo_vista == "original":
+            espera = "▶ Así es el momento. " + espera + " (en un ratito los ves aquí mismo)"
+        self.ayuda_vista.setText(espera)
+
+        def trabajo(progreso=None):
+            return P.galeria(video, clip, pal, combos, opc, progreso)
+
+        def fin(ruta):
+            if clip is not self.clip_actual:
+                return
+            self.combos, self.modo_vista = combos, "galeria"
+            self._poner_video(ruta)
+            extra = " (toca «🔤 Más letras» otra vez para ver más)" if tipo == "letras" else ""
+            self.ayuda_vista.setText(f"👆 Toca el diseño que te guste y lo pongo en grande. ¿Ninguno? «🔄 Otros diseños».{extra}")
+            self._msg(f"Galería lista: {len(combos)} {nombres.get(tipo, 'diseños')} de tu clip.")
+            if self._gal_pendiente:
+                self._galeria(self._gal_pendiente)
+
+        h = self._correr(trabajo, al_terminar=fin)
+        h.es_galeria = True
+        h.avance.connect(lambda m: self.ayuda_vista.setText(
+            ("▶ Así es el momento. " if self.modo_vista == "original" else "") + "⏳ " + m)
+            if clip is self.clip_actual and "%" in m else None)
+        h.fallo.connect(lambda m: self.ayuda_vista.setText("⚠ " + m))
+
+    def _tocar_vista(self, x, y):
+        if self.modo_vista != "galeria" or not self.combos:
+            return
+        k = G.celda_en(x, y, self.vista.width(), self.vista.height(), len(self.combos))
+        if k is None:
+            return
+        d, e = self.combos[k]
+        for combo, valor in ((self.c_diseno, d), (self.c_subs, e)):
+            i = combo.findData(valor)
+            if i >= 0:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(i)
+                combo.blockSignals(False)
+        self._msg(f"Elegiste «{G.etiqueta((d, e))}». Así queda tu clip; cambia lo que quieras o expórtalo.")
+        self.modo_vista = "vista"
+        self._refrescar_vista()
+
+    def _ver_elegido(self):
+        self.modo_vista = "vista"
+        self._refrescar_vista()
+
     def _pedir_vista(self, *_):
+        if self.modo_vista == "galeria" and self.combos:
+            self.modo_vista = "vista"               # cambiaste algo a mano: se ve el elegido
         self.temporizador.start()
 
     def _refrescar_vista(self):
         if not self.clip_actual:
             return
-        if any(getattr(h, "es_vista", False) and h.isRunning() for h in self._hilos):
+        if self._ocupado("es_vista"):
             self._vista_pendiente = True
             return
         self._vista_pendiente = False
         clip = self.clip_actual
         video, pal = self._fuente(clip)
-        diseno, estilo, t = self.c_diseno.currentData(), self.c_subs.currentData(), self.t_slider.value() / 10
+        diseno, estilo = self.c_diseno.currentData(), self.c_subs.currentData()
         opc = self._opc()
-        salida = str(CARPETA_TRABAJO / "vista.png")
+        nombre = G.etiqueta((diseno, estilo))
+        self.ayuda_vista.setText(f"⏳ Preparando «{nombre}»…")
 
         def trabajo():
-            return P.vista(video, clip, pal, diseno, estilo, t, opc, salida)
+            return P.vista_video(video, clip, pal, diseno, estilo, opc)
 
         def fin(ruta):
-            pm = QPixmap(ruta)
-            if not pm.isNull():
-                self.vista.setPixmap(pm.scaled(self.vista.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation))
+            if clip is self.clip_actual and self.modo_vista == "vista":
+                self._poner_video(ruta)
+                self.ayuda_vista.setText(f"▶ «{nombre}» · así sale tu clip. Toca «🎨 Ver diseños» para volver a verlos todos, o «⬇️ Guardar clip».")
             if self._vista_pendiente:
                 self._refrescar_vista()
 
         h = self._correr(trabajo, al_terminar=fin)
         h.es_vista = True
-
-    def resizeEvent(self, e):
-        super().resizeEvent(e)
-        if self.clip_actual:
-            self._pedir_vista()
+        h.fallo.connect(lambda m: self.ayuda_vista.setText("⚠ " + m))
 
     # ------------------------------------------------------------------ título y exportar
     def _titulo(self):
@@ -429,14 +687,14 @@ class PanelClipping(QWidget):
             return None
         video, pal = self._fuente(clip)
         diseno, estilo, opc = self.c_diseno.currentData(), self.c_subs.currentData(), self._opc()
-        self._msg("Exportando…")
+        self._msg(f"Guardando el clip con «{G.etiqueta((diseno, estilo))}»…")
 
         def trabajo():
             if not clip.titulo:
                 P.poner_titulo(clip, pal, self.client, self.modelo)
             return P.exportar(video, clip, pal, diseno, estilo, opc)
 
-        return self._correr(trabajo, al_terminar=lambda r: self._msg(f"Listo: {r}"))
+        return self._correr(trabajo, al_terminar=lambda r: self._msg(f"✅ Clip guardado: {r}"))
 
     def _exportar_todos(self):
         if not self.clips:
@@ -485,11 +743,15 @@ class PanelClipping(QWidget):
             self.monitor = BV.MonitorVivo(b, lambda p, r: self.aviso_vivo.emit(p, r), self.chat_vivo,
                                           sensibilidad=sens, espera=self.espera.value())
             self.monitor.start()
+            self.reloj_vivo.start()
             self.b_vivo.setText("■ Parar directo")
+            self.b_analizar.setText("✂️  Sacar clips de lo grabado")
+            self.b_vivo.setVisible(True)
             self.b_vivo.setEnabled(True)
             self.b_atras.setEnabled(True)
             self.b_grabado.setEnabled(True)
-            self._msg(f"Siguiendo «{b.titulo}». Los clips irán saliendo solos en la lista.")
+            self._msg(f"🔴 Es un directo: lo estoy siguiendo («{b.titulo[:60]}»). Cada momento bueno aparece "
+                      "solo en la lista; tócalo para ver los diseños.")
             QTimer.singleShot(6000, self._estado_chat)
 
         h = self._correr(conectar, al_terminar=fin)
@@ -504,20 +766,36 @@ class PanelClipping(QWidget):
             e = getattr(self.chat_vivo, "estado", "")
             self._msg(self.estado.text() + f"  ·  Chat: {e or 'conectado'}")
 
-    def _analizar_grabado(self):
-        if not self.buffer:
+    def _analizar_grabado(self, auto=False):
+        if not self.buffer or self._buscando_grabado:
             return
+        self._buscando_grabado = True
+        self._t_grabado = time.time()
         b = self.buffer
         salida = str(CARPETA_TRABAJO / f"grabado_{int(time.time())}.mp4")
-        self._msg("Uniendo lo grabado del directo…")
+        viejos = sorted(CARPETA_TRABAJO.glob("grabado_*.mp4"), key=lambda p: p.stat().st_mtime)
+        usados = {str(c.fuente) for c in self.clips if c.fuente} | {str(getattr(self.clip_actual, "fuente", ""))}
+        for p in viejos[:-1]:                           # no llenar el disco con copias viejas del directo
+            if str(p) not in usados:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
 
         def unir():
             return b.exportar_todo(salida)
 
         def fin(ruta):
-            self.entrada.setText(ruta)
-            self.analizar()
-        self._correr(unir, al_terminar=fin)
+            def listo(*_):
+                self._buscando_grabado = False
+            h2 = self.analizar(ruta, auto=auto)         # el link del directo se queda en la caja
+            if h2 is not None:
+                h2.finished.connect(listo)
+            else:
+                listo()
+        self._msg(f"🔴 Buscando los mejores momentos de lo grabado ({b.segundos_guardados() // 60} min)…")
+        h = self._correr(unir, al_terminar=fin)
+        h.fallo.connect(lambda _: setattr(self, "_buscando_grabado", False))
 
     def _detener_vivo(self):
         for o in (self.monitor, self.chat_vivo):
@@ -526,7 +804,10 @@ class PanelClipping(QWidget):
         if self.buffer:
             self.buffer.detener()
         self.buffer = self.monitor = self.chat_vivo = None
+        self._t_grabado = 0.0
         self.b_vivo.setText("● Grabar directo")
+        self.b_analizar.setText("✂️  Sacar clips")
+        self.b_vivo.setVisible(False)
         self.b_atras.setEnabled(False)
         self.b_grabado.setEnabled(False)
         self._msg("Directo detenido. Tus clips quedan en la lista.")
@@ -553,6 +834,8 @@ class PanelClipping(QWidget):
         def fin(c):
             self.clips.insert(0, c)
             self._llenar_lista()
+            if self.clip_actual is None and self.lista.count():
+                self.lista.setCurrentRow(0)
             self._msg(f"🔴 Clip nuevo del directo: «{c.titulo or c.razon}» ({c.puntaje:.0f} pts)")
             if self.k_autoexp.isChecked():
                 self._exportar(c)
@@ -582,6 +865,19 @@ class PanelClipping(QWidget):
 
     def closeEvent(self, e):
         self._detener_vivo()
+        if HAY_VIDEO:                                   # suelta el archivo de la vista para poder borrarlo
+            try:
+                self.reproductor.stop()
+                self.reproductor.setSource(QUrl())
+            except Exception:  # noqa: BLE001
+                pass
+        if not any(h.isRunning() for h in Trabajo.vivos):
+            P.borrar_temporales()                       # nada de vista previa queda ocupando espacio
+            self.res, self.clips, self.clip_actual = None, [], None
+            try:
+                self.lista.clear()
+            except Exception:  # noqa: BLE001
+                pass
         super().closeEvent(e)
 
 

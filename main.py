@@ -364,7 +364,8 @@ class TarjetaVideo(QFrame):
         col.addWidget(sub)
         col.addStretch(1)
         fila = QHBoxLayout()
-        for texto, fn in (("▶  Reproducir", self.abrir), ("📁  Abrir carpeta", self.carpeta)):
+        for texto, fn in (("▶  Ver aquí", self.abrir), ("↗  Abrir fuera", self.abrir_fuera),
+                          ("📁  Carpeta", self.carpeta)):
             b = QPushButton(texto)
             b.setCursor(Qt.PointingHandCursor)
             b.setFont(QFont(FUENTE, 10, QFont.DemiBold))
@@ -393,6 +394,35 @@ class TarjetaVideo(QFrame):
             return None
 
     def abrir(self):
+        """Reproduce el video AQUÍ, dentro del chat (si tu PySide6 no trae video, lo abre fuera)."""
+        try:
+            from PySide6.QtMultimedia import QAudioOutput as _AO, QMediaPlayer as _MP
+            from PySide6.QtMultimediaWidgets import QVideoWidget
+        except Exception:  # noqa: BLE001
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self.ruta))
+            return
+        if getattr(self, "_player", None) is not None:          # segundo clic: pausa / sigue
+            if self._player.playbackState() == _MP.PlaybackState.PlayingState:
+                self._player.pause()
+            else:
+                self._player.play()
+            return
+        self._video = QVideoWidget()
+        self._video.setFixedSize(270, 480)
+        self._video.setStyleSheet("background:black;border-radius:12px;")
+        lay = self.layout()
+        vieja = lay.itemAt(0).widget()
+        lay.replaceWidget(vieja, self._video)
+        vieja.hide()
+        self._player, self._audio = _MP(self), _AO(self)
+        self._player.setAudioOutput(self._audio)
+        self._player.setVideoOutput(self._video)
+        self._player.setSource(QUrl.fromLocalFile(self.ruta))
+        self._player.setLoops(_MP.Loops.Infinite if hasattr(_MP, "Loops") else 1)
+        self._player.play()
+        self.setMaximumWidth(720)
+
+    def abrir_fuera(self):
         QDesktopServices.openUrl(QUrl.fromLocalFile(self.ruta))
 
     def carpeta(self):
@@ -938,7 +968,7 @@ class Ventana(QWidget):
                                    "QPushButton:hover{background:rgba(255,255,255,0.12);}")
         self.btn_mic.clicked.connect(self.toggle_conversacion)
         self.caja = QLineEdit()
-        self.caja.setPlaceholderText("Escríbele a Luna: «hazme un video de Robux», «ponme música de lofi»…")
+        self.caja.setPlaceholderText("Escríbele a Luna: mándame un video con 📎 y dime qué quieres, o «ponme música de lofi»…")
         self.caja.setFont(QFont(FUENTE, 11))
         self.caja.setStyleSheet("QLineEdit{background:transparent;border:none;color:white;padding:8px;"
                                 "selection-background-color:#7C4DFF;}")
@@ -1001,9 +1031,7 @@ class Ventana(QWidget):
     def bienvenida(self):
         texto, voz = self.handler.saludo()
         self._agregar(Burbuja(texto, False, self._ancho_burbuja()))
-        ops = [{"texto": "🎬 Crear un video", "valor": "crear", "accion": None}]
-        if self.handler.ultimo:
-            ops.append({"texto": "✏️ Editar el último video", "valor": "editar", "accion": None})
+        ops = [{"texto": "✂️ Editar un video", "valor": "editar_video", "accion": None}]
         self._poner_chips(ops)
         if not self.decir(voz):
             self.orbe.pulso(1800)
@@ -1026,7 +1054,7 @@ class Ventana(QWidget):
     # ------------------------------------------------------------------ adjuntos
     def elegir_adjuntos(self):
         rutas, _ = QFileDialog.getOpenFileNames(
-            self, "Elige archivos", "", "Imágenes, GIFs y videos (*.png *.jpg *.jpeg *.gif *.webp *.bmp *.mp4 *.mov *.mkv *.webm *.avi *.m4v);;Todos (*.*)")
+            self, "Elige archivos", "", "Imágenes, GIFs y videos (*.png *.jpg *.jpeg *.gif *.webp *.bmp *.mp4 *.mov *.mkv *.webm *.avi *.m4v *.mp3 *.wav *.m4a *.ogg *.flac);;Todos (*.*)")
         if rutas:
             self.adjuntos += rutas
             self._actualiza_adj()
@@ -1064,7 +1092,14 @@ class Ventana(QWidget):
             self._abrir_carpeta_musica()
             return
         if accion == "abrir_url":
-            QDesktopServices.openUrl(QUrl(op["valor"]))
+            url = QUrl(op["valor"])
+            if url.isLocalFile() and url.toLocalFile().lower().endswith(".mp4") and os.path.exists(url.toLocalFile()):
+                self._agregar(TarjetaVideo(url.toLocalFile()))          # los previews se ven aquí mismo
+                return
+            QDesktopServices.openUrl(url)
+            return
+        if accion == "editar_linea":
+            self._linea_de_tiempo()
             return
         if self.hilo and self.hilo.isRunning():
             return
@@ -1081,7 +1116,63 @@ class Ventana(QWidget):
             if not rutas:
                 return
             archivos = rutas
-        self.enviar(op["texto"], archivos)
+        self.enviar(op["texto"], archivos, valor=op.get("valor") or None)
+
+    def _linea_de_tiempo(self):
+        """Línea de tiempo sencilla: cambiar las palabras (texto y tiempos) y los planos (segundo y efecto)."""
+        asist = getattr(self.handler, "asist", None)
+        r = getattr(asist, "ultimo_r", None) if asist else None
+        if not r:
+            return
+        from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QTableWidget, QTableWidgetItem, QTabWidget,
+                                       QVBoxLayout as _V)
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Editar cortes y letras")
+        dlg.resize(620, 560)
+        lay = _V(dlg)
+        tabs = QTabWidget()
+        pal = r.get("palabras_ev") or []
+        tp = QTableWidget(len(pal), 4)
+        tp.setHorizontalHeaderLabels(["Empieza (s)", "Termina (s)", "Palabra", "Estilo (0-7)"])
+        for i, (a, b, w, e) in enumerate(pal):
+            for j, v in enumerate((f"{a:.2f}", f"{b:.2f}", w, str(e))):
+                tp.setItem(i, j, QTableWidgetItem(v))
+        plan = r.get("plan_dir") or []
+        tc = QTableWidget(len(plan), 4)
+        tc.setHorizontalHeaderLabels(["Corte", "Segundo del video", "Efecto", "Zoom"])
+        for i, (c, p) in enumerate(zip(r.get("guion") or [], plan)):
+            celdas = (f"{c[0]:.2f}-{c[1]:.2f}", f"{p['src']:.2f}", p["efecto"], f"{p.get('zoom', 1.0):.2f}")
+            for j, v in enumerate(celdas):
+                it = QTableWidgetItem(v)
+                if j == 0:
+                    it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+                tc.setItem(i, j, it)
+        tabs.addTab(tp, "🔤 Letras")
+        tabs.addTab(tc, "🎬 Cortes (efecto: normal, rampa, negro, congelar, repetir, lento, cine, final)")
+        lay.addWidget(tabs)
+        botones = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        botones.button(QDialogButtonBox.Ok).setText("Rehacer con mis cambios")
+        botones.accepted.connect(dlg.accept)
+        botones.rejected.connect(dlg.reject)
+        lay.addWidget(botones)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        try:
+            nuevas = []
+            for i in range(tp.rowCount()):
+                nuevas.append((float(tp.item(i, 0).text()), float(tp.item(i, 1).text()), tp.item(i, 2).text(),
+                               int(tp.item(i, 3).text() or 0)))
+            nuevo_plan = []
+            for i in range(tc.rowCount()):
+                ef = tc.item(i, 2).text().strip().lower()
+                nuevo_plan.append({"src": float(tc.item(i, 1).text()),
+                                   "efecto": ef if ef in ("normal", "rampa", "negro", "congelar", "repetir", "lento", "cine", "final")
+                                   else "normal", "zoom": float(tc.item(i, 3).text() or 1)})
+        except Exception:  # noqa: BLE001
+            self._agregar(Burbuja("Hay un número mal escrito en la tabla; no cambié nada.", False, self._ancho_burbuja()))
+            return
+        asist.ajustes["palabras_fijas"], asist.ajustes["plan_fijo"] = nuevas, nuevo_plan
+        self.enviar("🎚️ Rehacer con mis cambios", [], valor="rehacer con cambios")
 
     # ------------------------------------------------------------------ enviar / recibir
     def enviar_desde_caja(self):
@@ -1099,13 +1190,14 @@ class Ventana(QWidget):
         hilo.fallo.connect(self._error_aux)
         hilo.start()
 
-    def enviar(self, texto, archivos):
+    def enviar(self, texto, archivos, valor=None):
+        """`texto` es lo que se ve en el chat; `valor` (botones) es lo que recibe Luna."""
         self._actividad()
         archivos = list(archivos) + self.adjuntos
         ocupada = bool(self.hilo and self.hilo.isRunning())
         # 1) Música: se maneja al instante, también mientras Luna edita un video
         if not archivos:
-            intent = self.handler.intencion_musica(texto, en_flujo=bool(self.handler.est))
+            intent = self.handler.intencion_musica(valor or texto, en_flujo=False)
             if intent:
                 self._agregar(Burbuja(texto, True, self._ancho_burbuja()))
                 self._lanzar_aux(HiloMusica(self.handler, intent), self._resp_musica)
@@ -1124,7 +1216,7 @@ class Ventana(QWidget):
         extra = f"\n📎 {len(archivos)} archivo(s)" if archivos else ""
         self._agregar(Burbuja(texto + extra, True, self._ancho_burbuja()))
         self._ocupado(True, "Pensando…")
-        self.hilo = Trabajador(self.handler, texto, archivos)
+        self.hilo = Trabajador(self.handler, valor or texto, archivos)
         self.hilo.estado.connect(self._estado)
         self.hilo.habla.connect(self.habla_sola)
         self.hilo.habla_frase.connect(self._habla_stream)
@@ -1200,7 +1292,7 @@ class Ventana(QWidget):
     def _error(self, msg):
         self._ocupado(False)
         self._agregar(Burbuja(f"Uy, algo salió mal: {msg}", False, self._ancho_burbuja()))
-        self._poner_chips([{"texto": "🎬 Crear un video", "valor": "crear", "accion": None}])
+        self._poner_chips([{"texto": "✂️ Editar un video", "valor": "editar_video", "accion": None}])
         if self.modo_voz:
             QTimer.singleShot(300, self.escuchar)
 

@@ -5,9 +5,9 @@ Cerebro de Luna, la asistente del estudio de reels.
 - Habla SOLA: da recomendaciones mientras conversan y avisa cómo va el video.
 - Maneja la música (tu carpeta `musica/` o Jamendo): «ponme…», pausa, siguiente, volumen.
 - Entiende lo que escribes (con Groq; si falla, con reglas locales).
-- Antes de crear un video SIEMPRE te pregunta: fondo, letra, fuego, 3D, stickers y voz
-  (salta lo que ya dijiste en tu mensaje).
-- Si dices que no te gusta algo, EDITA ESE MISMO VIDEO (no hace otro desde cero).
+- Edita TUS videos: los mira, te pregunta lo justo, enseña previews y renderiza
+  (subtítulos, cortes, zooms, música, efectos, AMV al ritmo, frases clave...).
+- Si dices que no te gusta algo, ajusta ESE MISMO video (no empieza de cero).
 
 enviar_mensaje() devuelve un diccionario:
     {"texto": str, "opciones": [ {"texto": str, "accion": None | "elegir_imagen" | "elegir_stickers"} ],
@@ -24,15 +24,28 @@ from dotenv import load_dotenv
 from groq import Groq
 
 from tools import biblioteca as BIB
+from tools import gemini as GM
 from tools import musica as MU
-from tools import opciones as OP
-from tools import stickers as ST
-from tools import video_pipeline as VP
-from tools.video_pipeline import INFO_PRODUCTOS, NOMBRES_CORTOS
 
 load_dotenv()
 
 MODELO = "openai/gpt-oss-120b"
+CARPETA_PROMPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prompts")
+ARCHIVOS_PROMPT = ("luna_editora.md", "prompt_luna_editora.md")
+
+
+def cargar_prompt_luna() -> str:
+    """El prompt de sistema de Luna (prompts/luna_editora.md). Se lee en cada conversación, así los cambios
+    al archivo se notan sin reiniciar la app. '' si no existe."""
+    for nombre in ARCHIVOS_PROMPT:
+        ruta = os.path.join(CARPETA_PROMPTS, nombre)
+        if os.path.isfile(ruta):
+            try:
+                with open(ruta, encoding="utf-8") as f:
+                    return f.read().strip()
+            except OSError:
+                continue
+    return ""
 EXT_IMAGEN = (".png", ".jpg", ".jpeg", ".bmp")
 EXT_ANIM = (".gif", ".webp", ".apng")
 
@@ -76,7 +89,7 @@ def _pulir(texto):
         return texto
     t = re.sub(r"(^|[.!?]\s+|\n)" + _SIN + r"\s*,\s*", r"\1", texto)        # "§, hola"     -> "hola"
     t = re.sub(r"\s*,\s*" + _SIN + r"(?=\s*[.!?¿¡]|\s*$)", "", t)           # "listo, §."   -> "listo."
-    t = re.sub(r",\s*" + _SIN + r"\s*,", ",", t)                             # "Robux, §, te" -> "Robux, te"
+    t = re.sub(r",\s*" + _SIN + r"\s*,", ",", t)                             # "Hola, §, te" -> "Hola, te"
     t = re.sub(r"\s*" + _SIN + r"\s*,", ",", t)                              # "Oye §, ¿y"  -> "Oye, ¿y"
     t = re.sub(r",\s*" + _SIN + r"\s+", ", ", t)                             # "Listo, § ya" -> "Listo, ya"
     t = re.sub(r"\s*" + _SIN, "", t)                                          # resto
@@ -111,29 +124,6 @@ def _regular_apodo(texto, estado=None):
 
 
 # Lo que Luna recomienda por producto: (valor, etiqueta para la frase) y el tema de fondo sugerido
-ESTILO_PRODUCTO = {
-    "diamantes_free_fire": dict(letra=("gamer", "gamer"), efecto=("fuego azul", "fuego azul"),
-                                objeto3d=("gema", "una gema"), voz=("mujer", "voz de mujer"),
-                                tema="diamantes azules brillando con fuego y chispas"),
-    "robux": dict(letra=("comic", "cómic"), efecto=("fuego", "fuego"),
-                  objeto3d=("moneda", "una moneda"), voz=("hombre", "voz de hombre"),
-                  tema="lluvia de monedas doradas en un mundo de bloques de colores"),
-    "gamepass_xbox": dict(letra=("futurista", "futurista"), efecto=("fuego verde", "fuego verde"),
-                          objeto3d=("gema", "una gema"), voz=("hombre", "voz de hombre"),
-                          tema="control de videojuego verde neón con rayos de energía"),
-    "gamepass_ps": dict(letra=("futurista", "futurista"), efecto=("fuego azul", "fuego azul"),
-                        objeto3d=("gema", "una gema"), voz=("hombre", "voz de hombre"),
-                        tema="control azul neón con luces y partículas"),
-    "spotify": dict(letra=("elegante", "elegante"), efecto=("fuego verde", "fuego verde"),
-                    objeto3d=("moneda", "una moneda"), voz=("mujer", "voz de mujer"),
-                    tema="ondas de sonido verdes neón y audífonos brillando"),
-    "nitro": dict(letra=("futurista", "futurista"), efecto=("fuego morado", "fuego morado"),
-                  objeto3d=("gema", "una gema"), voz=("mujer", "voz de mujer"),
-                  tema="nebulosa neón morada con rayos de energía"),
-    "boost_nitro": dict(letra=("gamer", "gamer"), efecto=("fuego morado", "fuego morado"),
-                        objeto3d=("gema", "una gema"), voz=("hombre", "voz de hombre"),
-                        tema="rayos de energía rosa y morado subiendo como cohete"),
-}
 
 CONSEJOS_GENERALES = [
     "Un tip de edición, {t}: los primeros dos segundos son clave, empieza con algo que llame la atención.",
@@ -142,12 +132,12 @@ CONSEJOS_GENERALES = [
     "Mira {t}: cambiar de plano o de zoom cada dos o tres segundos mantiene a la gente viendo.",
     "{t}, los subtítulos grandes y con buen contraste ayudan un montón, mucha gente ve sin sonido.",
     "Oye {t}, ¿y si le ponemos stickers en tendencia? Le dan más vida al video.",
-    "Mira {t}: un fondo negro con letra futurista y fuego azul se ve bien pro.",
-    "Un tip, {t}: los videos de unos quince segundos se quedan mejor en TikTok y en Reels.",
+    "Un tip, {t}: los videos de quince a treinta segundos se quedan mejor en TikTok y en Reels.",
     "Si algún video no te convence, {t}, dime qué le cambio y lo edito sin empezar de cero.",
-    "Prueba la letra «mucha variedad», {t}: cada texto sale con su propio estilo.",
-    "{t}, el fuego en una palabra clave llama la atención rapidito. ¿Lo probamos?",
-    "Recuerda, {t}: puedes subir tu propia imagen de fondo si tienes una que te guste.",
+    "Mándame un gameplay sin editar, {t}, y me quedo con los mejores momentos y le pongo la música que más pega.",
+    "Para un AMV, {t}, el phonk queda brutal: los cortes caen justo en cada golpe.",
+    "Pídeme «ver 3 previews», {t}, y eliges el estilo que más te guste antes del video final.",
+    "Si el video tiene a alguien hablando, {t}, la música sin voz deja que se entienda todo.",
 ]
 
 PROGRESO = [
@@ -161,91 +151,16 @@ def _opc(texto, valor, accion=None):
     return {"texto": texto, "valor": valor, "accion": accion}
 
 
+BOTON_EDITAR = _opc("✂️ Editar un video", "editar_video")
+
+
 # ---------------------------------------------------------------------------
 # Preguntas (cada una con sus botones)
 # ---------------------------------------------------------------------------
-PREGUNTAS = {
-    "producto": dict(
-        texto="¿De qué producto quieres el video?",
-        opciones=[_opc(NOMBRES_CORTOS[k], k) for k in INFO_PRODUCTOS]),
-    "estilo_video": dict(
-        texto="¿Qué estilo de video quieres?\nMotion: titulares y tarjetas limpias sobre fondo crema, con "
-              "subtítulos sincronizados (sin imágenes de IA). Clásico: fondos con IA, letras con efectos y fuego.",
-        opciones=[_opc("🧩 Motion (tarjetas y titulares)", "motion"),
-                  _opc("🎞️ Clásico (fondo con IA y efectos)", "clasico")]),
-    "fondo": dict(
-        texto="¿Cómo quieres el fondo?\n¿Tienes una imagen tuya, la genero con IA, o lo dejamos negro con solo letras?",
-        opciones=[_opc("📎 Tengo mi imagen", "archivo", "elegir_imagen"),
-                  _opc("✨ Que la IA lo genere", "ia"),
-                  _opc("⬛ Negro, solo letras", "negro"),
-                  _opc("🟩 Verde de la marca", "color")]),
-    "tema": dict(
-        texto="¿De qué quieres el fondo? Cuéntame la idea para que sea llamativo y tenga que ver "
-              "(ej: diamantes azules con fuego, ciudad neón de noche, monedas doradas lloviendo) "
-              "o dime «tú decide» y lo hago según el producto.",
-        opciones=[_opc("🎲 Tú decide", "")]),
-    "ruta_imagen": dict(
-        texto="Perfecto. Elige tu imagen de fondo (botón de abajo o el clip 📎).",
-        opciones=[_opc("📎 Elegir imagen…", "archivo", "elegir_imagen")]),
-    "letra": dict(
-        texto="¿Qué estilo de letra quieres?",
-        opciones=[_opc("Normal", "normal"), _opc("Elegante", "elegante"),
-                  _opc("Futurista / sci-fi geométrica", "futurista"), _opc("Gamer", "gamer"),
-                  _opc("Cómic", "comic"), _opc("Manuscrita", "manuscrita"),
-                  _opc("🎨 Mucha variedad", "variado")]),
-    "efecto": dict(
-        texto="¿Quieres que una palabra clave tenga fuego saliendo?",
-        opciones=[_opc("🔥 Fuego", "fuego"), _opc("🔵 Fuego azul", "fuego azul"),
-                  _opc("🟢 Fuego verde", "fuego verde"), _opc("🟣 Fuego morado", "fuego morado"),
-                  _opc("🚫 Sin efecto", "ninguno")]),
-    "objeto3d": dict(
-        texto="¿Quieres un objeto 3D girando (gema o moneda)?",
-        opciones=[_opc("💎 Sí, automático", "auto"), _opc("💎 Gema", "gema"),
-                  _opc("🪙 Moneda", "moneda"), _opc("🚫 Sin 3D", "ninguno")]),
-    "imagenes": dict(
-        texto="¿Quieres poner imágenes tuyas en el video (logo, foto del producto, capturas)?\n"
-              "Puedes escribir el nombre de una de tu carpeta (ej: «usa logo») o «agarra 3 de mi carpeta». "
-              "Si quieres que les quite el fondo, di «sin fondo».",
-        opciones=[_opc("🗂️ Algunas de mi carpeta", "carpeta"),
-                  _opc("📎 Elegir mis imágenes…", "archivos", "elegir_stickers"),
-                  _opc("🚫 Ninguna", "ninguno")]),
-    "imagenes_archivos": dict(
-        texto="Elige tus imágenes (puedes marcar varias).",
-        opciones=[_opc("📎 Elegir imágenes…", "archivos", "elegir_stickers")]),
-    "stickers": dict(
-        texto="¿Le ponemos stickers o GIFs para que no quede seco? "
-              "(puedes escribir el nombre de uno de tu carpeta de GIFs)",
-        opciones=[_opc("🗂️ Los de mi carpeta", "carpeta"),
-                  _opc("📎 Elegir mis GIF/stickers…", "archivos", "elegir_stickers"),
-                  _opc("🔥 Buscar en tendencia", "tendencia"),
-                  _opc("🚫 Sin stickers", "ninguno")]),
-    "stickers_archivos": dict(
-        texto="Elige tus GIFs o stickers (puedes marcar varios).",
-        opciones=[_opc("📎 Elegir archivos…", "archivos", "elegir_stickers")]),
-    "voz": dict(
-        texto="¿Con voz? ¿Hombre o mujer?",
-        opciones=[_opc("🎙️ Voz de hombre", "hombre"), _opc("🎙️ Voz de mujer", "mujer"),
-                  _opc("🔇 Sin voz", "ninguna")]),
-}
-ORDEN_CREAR = ["producto", "estilo_video", "fondo", "letra", "efecto", "objeto3d", "imagenes", "stickers", "voz"]
 
-DEFECTOS = dict(imagenes="ninguno", estilo_video="motion", fondo="ia", tema="", letra="variado", efecto="fuego",
-                objeto3d="auto", stickers="ninguno", voz="ninguna")
-
-MENU_EDITAR = [
-    _opc("🖼️ Fondo", "fondo"), _opc("🔤 Letra", "letra"), _opc("🔥 Fuego en una palabra", "efecto"),
-    _opc("💎 Objeto 3D", "objeto3d"), _opc("🖼️ Mis imágenes", "imagenes"),
-    _opc("🎭 Stickers y GIFs", "stickers"), _opc("🗣️ Voz", "voz"),
-    _opc("📝 Cambiar un texto", "textos"), _opc("🎞️ Otras animaciones", "animaciones"),
-    _opc("🔁 Guion nuevo", "guion"),
-]
 
 FRASES_NO_ME_GUSTA = ("no me gusta", "no me convence", "mejoralo", "mejorarlo", "esta feo", "queda feo",
                       "cambialo", "editalo", "editar este", "editar el video", "arreglalo", "no quedo")
-
-
-def self_n(n):
-    return f"{n} archivo tuyo" if n == 1 else f"{n} archivos tuyos"
 
 
 class LLMHandler:
@@ -261,12 +176,13 @@ class LLMHandler:
         self._prog = set()
         self._consejos_dichos = set()
         self.hist = []                 # últimas frases de la charla con Luna
-        self.est = None                # estado de la conversación guiada
-        self.ultimo = VP.ultimo_proyecto()   # último video hecho (para poder editarlo)
+        self.asist = None                    # asistente de edición (tools/asistente_edicion.py)
+        self.agente = None                   # editora con línea de tiempo y herramientas (tools/agente_editor.py)
         self.ultimo_archivo_subido = None    # último archivo de video subido por el usuario
 
     # ------------------------------------------------------------------ utilidades
     def _estado(self, msg):
+        self.estado_actual = msg or ""
         if self.on_estado:
             try:
                 self.on_estado(msg)
@@ -294,9 +210,9 @@ class LLMHandler:
     def saludo(self):
         _nuevo_turno()
         t = _t()
-        return (_pulir(f"Hola {t}, soy Luna 🌙 Puedo charlar contigo, darte consejos, ponerte música mientras "
-                       f"trabajamos (dime «ponme música») y ayudarte con tus videos: armo y edito reels contigo. "
-                       f"Si algo no te gusta, edito ESE MISMO video sin empezar de cero."),
+        return (_pulir(f"Hola {t}, soy Luna 🌙 Mándame un video con el clip 📎 (gameplay, anime, película o tú "
+                       f"hablando) y dime qué quieres: lo miro, te pregunto lo justo, elijo la música que mejor "
+                       f"le pega y te lo edito. Si algo no te gusta, lo ajusto sin empezar de cero."),
                 _pulir(f"Hola {t}, soy Luna. ¿Qué hacemos hoy?"))
 
     def consejo(self):
@@ -304,45 +220,16 @@ class LLMHandler:
         _nuevo_turno()
         t = _t()
         ideas = list(CONSEJOS_GENERALES)
-        pr = self.ultimo
-        if pr and pr.get("producto") in ESTILO_PRODUCTO:
-            e = ESTILO_PRODUCTO[pr["producto"]]
-            nom = NOMBRES_CORTOS[pr["producto"]]
-            ideas += [
-                f"Para {nom}, {t}, te recomiendo la letra {e['letra'][1]} con {e['efecto'][1]}. Pega duro.",
-                f"{t}, ¿y si en tu video de {nom} le ponemos {e['objeto3d'][1]} en 3D girando?",
-            ]
         libres = [i for i in ideas if i not in self._consejos_dichos] or ideas
         elegido = random.choice(libres)
         self._consejos_dichos.add(elegido)
         return _pulir(elegido.format(t=t))
 
-    def _reco(self, key):
-        """(frase, valor_recomendado) para la pregunta actual, según el producto elegido."""
-        d = self.est["datos"] if self.est else {}
-        prod = d.get("producto") or (self.ultimo or {}).get("producto")
-        e = ESTILO_PRODUCTO.get(prod)
-        if not e:
-            return None
-        nom = NOMBRES_CORTOS[prod]
-        t = _t()
-        if key == "fondo":
-            return (f"{t}, te recomiendo que la IA lo genere, así queda llamativo y con tema de {nom}.", "ia")
-        if key == "letra":
-            return (f"Para {nom}, {t}, te recomiendo la letra {e['letra'][1]}.", e["letra"][0])
-        if key == "efecto":
-            return (f"Con {nom} se ve brutal el {e['efecto'][1]}, {t}.", e["efecto"][0])
-        if key == "objeto3d":
-            return (f"Yo le pondría {e['objeto3d'][1]} girando en 3D, {t}.", e["objeto3d"][0])
-        if key == "stickers":
-            return (f"Ponle stickers en tendencia, {t}, para que no quede seco.", "tendencia")
-        if key == "voz":
-            return (f"Con {nom} le queda bien la {e['voz'][1]}, {t}.", e["voz"][0])
-        return None
 
     def reiniciar(self):
-        self.est = None
         self.hist = []
+        if self.asist is not None:
+            self.asist.reset()
 
     @staticmethod
     def _r(texto, opciones=None, video=None, voz=None, musica=None):
@@ -350,7 +237,23 @@ class LLMHandler:
         return {"texto": _pulir(texto), "opciones": opciones or [], "video": video, "voz": _pulir(voz),
                 "musica": musica}
 
+    @property
+    def ia(self):
+        """¿Hay alguna IA? (Gemini o Groq)"""
+        return bool(self.client) or GM.disponible()
+
+    def _historial_texto(self, mensaje):
+        h = "\n".join(f"{'Usuario' if m['role'] == 'user' else 'Luna'}: {m['content']}" for m in self.hist[-10:])
+        return (f"Conversación hasta ahora:\n{h}\n\n" if h else "") + f"Usuario: {mensaje}"
+
     def _llm_json(self, sistema, usuario, max_tokens=900):
+        if GM.disponible():                                  # Gemini primero (mejor razonando), Groq de respaldo
+            try:
+                d = GM.json_(sistema, usuario, max(max_tokens, 1200))
+                if isinstance(d, dict):
+                    return d
+            except Exception:  # noqa: BLE001
+                pass
         if not self.client:
             return None
         try:
@@ -390,12 +293,31 @@ class LLMHandler:
         self.hist.append({"role": rol, "content": texto})
         self.hist = self.hist[-16:]
 
+    def _sistema_charla(self, extra=""):
+        """System de cada conversación: el prompt de Luna (prompts/) + cómo habla en esta app."""
+        base = cargar_prompt_luna()
+        persona = self.PERSONA + (" " + extra if extra else "")
+        if not base:
+            return persona
+        return (base + "\n\n## CÓMO HABLAS EN ESTA CHARLA\n" + persona +
+                "\nIMPORTANTE: en esta charla NO tienes herramientas de edición conectadas. Nunca escribas llamadas a "
+                "funciones (como agregar_texto(...)) ni digas que editaste, cortaste o renderizaste algo. Si quiere "
+                "editar, pídele que te mande el video con el clip 📎 y ahí empiezas a editar de verdad.")
+
     def _mensajes(self, mensaje, extra=""):
-        sistema = self.PERSONA + (" " + extra if extra else "")
-        return [{"role": "system", "content": sistema}] + self.hist + [{"role": "user", "content": mensaje}]
+        return [{"role": "system", "content": self._sistema_charla(extra)}] + self.hist + \
+            [{"role": "user", "content": mensaje}]
 
     def _llm_texto(self, mensaje, extra=""):
         if not self.client:
+            if GM.disponible():
+                try:
+                    resp = _regular_apodo(GM.texto(self._sistema_charla(extra),
+                                                   self._historial_texto(mensaje), 600).strip())
+                    self._llm_respondio = bool(resp)
+                    return resp
+                except Exception:  # noqa: BLE001
+                    return ""
             return ""
         try:
             r = self.client.chat.completions.create(
@@ -413,7 +335,7 @@ class LLMHandler:
         mientras la IA sigue escribiendo). Devuelve el texto completo.
         """
         if not self.client:
-            return ""
+            return self._llm_texto(mensaje, extra)              # sin Groq: Gemini responde de una vez
         try:
             flujo = self.client.chat.completions.create(
                 model=MODELO, max_tokens=450, temperature=0.8, reasoning_effort="low",
@@ -449,128 +371,7 @@ class LLMHandler:
         return resp
 
     # ------------------------------------------------------------------ interpretación
-    def _interpretar(self, texto):
-        """Devuelve dict con: accion (crear|editar|charla), producto, opciones, textos, flags, respuesta."""
-        ult = self.ultimo
-        contexto = "No hay ningún video hecho todavía."
-        if ult:
-            contexto = (f"Último video: {ult['producto']} (versión {ult.get('version', 1)}), fondo={ult['fondo_modo']}, "
-                        f"letra={ult['estilo_letra']}, efecto={ult.get('efecto')}, 3D={ult['objeto3d']}, "
-                        f"stickers={len(ult.get('stickers_rutas') or [])}, voz={ult['voz']}. "
-                        f"Textos actuales: gancho.texto='{ult['sb']['gancho']['texto']}', "
-                        f"solucion.letrero='{ult['sb']['solucion']['letrero']}', "
-                        f"cierre.texto='{ult['sb']['cierre']['texto']}'.")
-        sistema = f"""Eres el intérprete de una app que crea y edita reels. Responde SOLO un JSON válido.
-Productos válidos (clave): {', '.join(INFO_PRODUCTOS)}.
-{contexto}
 
-JSON exacto:
-{{"accion": "crear" | "editar" | "charla",
- "producto": clave o null,
- "opciones": {{ solo las que el usuario pidió EXPLÍCITAMENTE:
-   "fondo_modo": "ia"|"negro"|"color"|"archivo", "tema_fondo": texto,
-   "estilo_letra": "normal"|"elegante"|"futurista"|"gamer"|"comic"|"manuscrita"|"variado",
-   "efecto_palabra": "ninguno"|"fuego"|"fuego azul"|"fuego verde"|"fuego morado",
-   "palabra_efecto": palabra, "objeto3d": "auto"|"gema"|"moneda"|"ninguno",
-   "stickers": "carpeta"|"tendencia"|"ninguno", "cantidad_stickers": numero,
-   "voz": "hombre"|"mujer"|"ninguna", "sonidos": true|false }},
- "textos": {{ campos a reescribir si los pidió: "gancho.texto","solucion.letrero","solucion.subletrero",
-   "beneficios.encabezado","beneficios.puntos"(lista de 3),"cierre.texto","gancho.narracion","solucion.narracion",
-   "beneficios.narracion","cierre.narracion" }},
- "regenerar_guion": bool, "regenerar_imagenes": bool, "variar_animaciones": bool,
- "respuesta": texto corto (solo si accion=charla)}}
-
-Reglas:
-- "charla": conversación normal, pregunta, consejo (de lo que sea), saludo o desahogo. Ante la duda entre "charla" y otra acción, elige "charla".
-- "crear": quiere un video NUEVO (ej: "hazme un video de robux").
-- "editar": hay video hecho y pide cambios o dice que no le gusta algo ("quítale el fuego", "ponle fondo negro", "no me gusta", "mejóralo"). Si solo dice que no le gusta sin decir qué, deja "opciones" vacío.
-- "fondo negro" / "solo letras" = fondo_modo "negro". "sin fuego" = efecto_palabra "ninguno". "sin 3D" = objeto3d "ninguno". "stickers en tendencia / de moda" = stickers "tendencia".
-- NUNCA inventes opciones que no dijo. Si no aplica, usa {{}} / false / null."""
-        d = self._llm_json(sistema, texto)
-        if not isinstance(d, dict) or d.get("accion") not in ("crear", "editar", "charla"):
-            d = self._heuristica(texto)
-        d.setdefault("opciones", {})
-        d.setdefault("textos", {})
-        if d.get("producto") not in INFO_PRODUCTOS:
-            d["producto"] = None
-        if not isinstance(d["opciones"], dict):
-            d["opciones"] = {}
-        return d
-
-    def _heuristica(self, texto):
-        """Reglas simples por si la IA no responde."""
-        x = _n(texto)
-        prod = None
-        mapa = [("boost", "boost_nitro"), ("nitro", "nitro"), ("diamante", "diamantes_free_fire"),
-                ("free fire", "diamantes_free_fire"), ("robux", "robux"), ("roblox", "robux"),
-                ("xbox", "gamepass_xbox"), ("playstation", "gamepass_ps"), ("ps plus", "gamepass_ps"),
-                ("gamepass ps", "gamepass_ps"), ("spotify", "spotify")]
-        for k, v in mapa:
-            if k in x:
-                prod = v
-                break
-        o = {}
-        if any(k in x for k in ("estilo motion", "motion graphics", "en motion", "con tarjetas")):
-            o["estilo_video"] = "motion"
-        elif any(k in x for k in ("estilo clasico", "video clasico")):
-            o["estilo_video"] = "clasico"
-        if any(k in x for k in ("fondo negro", "solo letra", "negro")):
-            o["fondo_modo"] = "negro"
-        if "letra" in x or any(k in x for k in ("futurista", "elegante", "gamer", "comic", "manuscrit", "sci fi")):
-            o["estilo_letra"] = OP.normalizar_estilo_letra(x)
-        if any(k in x for k in ("sin fuego", "quita el fuego", "quitale el fuego")):
-            o["efecto_palabra"] = "ninguno"
-        elif "fuego" in x:
-            o["efecto_palabra"] = OP.normalizar_efecto(x)
-        if any(k in x for k in ("sin 3d", "quita el 3d", "quitale el 3d")):
-            o["objeto3d"] = "ninguno"
-        if any(k in x for k in ("sin sticker", "quita los sticker", "sin gif")):
-            o["stickers"] = "ninguno"
-        elif "tendencia" in x or "de moda" in x:
-            o["stickers"] = "tendencia"
-        # imágenes y GIFs de tus carpetas, por nombre («usa la imagen logo», «ponle el gif fuego»)
-        m_im = re.search(r"\b(?:imagen|foto)\s+(?:de\s+)?([a-z0-9_\-\.]+)", x)
-        m_gif = re.search(r"\b(?:gif|sticker)\s+(?:de\s+)?([a-z0-9_\-\.]+)", x)
-        if any(k in x for k in ("sin imagenes", "quita las imagenes", "sin mis imagenes")):
-            o["imagenes"] = "ninguno"
-        elif any(k in x for k in ("mis imagenes", "imagenes de mi carpeta", "fotos de mi carpeta")):
-            o["imagenes"] = "carpeta"
-            o["cantidad_imagenes"] = BIB.cantidad_pedida(x, 3)
-        elif m_im and BIB.buscar("imagenes", m_im.group(1), 4):
-            o["imagenes"] = BIB.buscar("imagenes", m_im.group(1), 4)
-        if any(k in x for k in ("mis gifs", "gifs de mi carpeta", "mis stickers")):
-            o["stickers"] = "carpeta"
-        elif m_gif and BIB.buscar("gifs", m_gif.group(1), 4):
-            o["stickers"] = BIB.buscar("gifs", m_gif.group(1), 4)
-        # quitar el fondo a tus imágenes, banner arriba y personaje en video (carpeta personajes/)
-        if re.search(r"\b(sin fondo|quit\w*\s+(?:el\s+|todo\s+el\s+)?fondo|recort\w+|transparente)\b", x) and \
-                any(k in x for k in ("imagen", "foto", "logo", "personaje", "robux", "gif", "sticker")):
-            o["imagenes_sin_fondo"] = True
-        if "banner" in x:
-            if re.search(r"(sin banner|quit\w*\s+(?:el\s+)?banner)", x):
-                o["banner"] = "ninguno"
-            else:
-                mb = re.search(r"banner\s+(?:de\s+|llamado\s+)?([a-z0-9_\-\.]+)", x)
-                hb = BIB.buscar("imagenes", mb.group(1), 1) if mb else []
-                o["banner"] = hb[0] if hb else "auto"
-        if "personaje" in x:
-            if re.search(r"(sin personaje|quit\w*\s+(?:el\s+)?personaje)", x):
-                o["personaje"] = "ninguno"
-            else:
-                mp = re.search(r"personaje\s+(?:de\s+|llamado\s+)?([a-z0-9_\-\.]+)", x)
-                hp = BIB.buscar("personajes", mp.group(1), 1) if mp else []
-                o["personaje"] = hp if hp else "auto"
-        if "voz de hombre" in x or "voz hombre" in x:
-            o["voz"] = "hombre"
-        elif "voz de mujer" in x or "voz mujer" in x:
-            o["voz"] = "mujer"
-        elif "sin voz" in x:
-            o["voz"] = "ninguna"
-        crear = bool(prod) and any(k in x for k in ("video", "reel", "hazme", "crea", "genera", "haz "))
-        editar = bool(self.ultimo) and (bool(o) or any(k in x for k in FRASES_NO_ME_GUSTA)
-                                        or any(k in x for k in ("cambia", "ponle", "quita", "edita", "mejora")))
-        accion = "crear" if crear else "editar" if editar else "charla"
-        return {"accion": accion, "producto": prod, "opciones": o, "textos": {}, "respuesta": ""}
 
     # ------------------------------------------------------------------ música
     PALABRAS_MUSICA = ("musica", "cancion", "canciones", "tema", "temas", "playlist", "rola", "musiquita",
@@ -681,9 +482,20 @@ Reglas:
 
     def charla_mientras_trabaja(self, texto):
         """Conversa con Luna mientras ella arma o edita un video (sin tocar el trabajo en curso)."""
-        extra = ("En este momento estás armando un video para el usuario y puede tardar un par de minutos. "
-                 "Si te pide otro video o cambios, dile que apenas termines lo hacen. Puedes seguir "
-                 "conversando con total normalidad.")
+        estado = getattr(self, "estado_actual", "") or "trabajando en su video"
+        asist = self.asist
+        elegido = ""
+        if asist is not None and asist.activo:
+            d = asist.diseno or {}
+            elegido = (f" Diseño: {d.get('nombre', 'aún sin elegir')}. Música: "
+                       f"{asist.musica_desc or ('la elige el DJ al final' if not asist.musica_ruta else 'la elegida')}. "
+                       f"Letra: {'sí' if asist.con_letra else 'no'}.")
+        extra = ("AHORA MISMO el programa está haciendo esto con su video: «" + estado + "»." + elegido +
+                 " REGLAS ESTRICTAS: no puedes cambiar ni decidir nada de ese trabajo desde esta charla. "
+                 "NUNCA digas que pusiste, elegiste o sincronizaste algo, ni inventes nombres de canciones, "
+                 "archivos o carpetas: si no está escrito aquí, NO lo sabes. Si pregunta por la música o el "
+                 "progreso, di SOLO lo que dice el estado de arriba. Si quiere cambiar algo, dile que cuando "
+                 "termine le aparecen los botones para cambiarlo. Responde corto.")
         _nuevo_turno()
         resp = self._llm_texto(texto, extra) or \
             f"Aquí estoy, {_t()}. Dame un momentito que estoy terminando tu video."
@@ -701,19 +513,65 @@ Reglas:
             self.ultimo_archivo_subido = vids_subidos[0]
         self._llm_respondio = False
         try:
-            it = self.intencion_musica(texto, en_flujo=bool(self.est))
+            if self._usar_agente(texto, vids_subidos):
+                r = self._editar_con_agente(texto, archivos)
+                self._anotar(texto, r)
+                return r
+            it = self.intencion_musica(texto, en_flujo=False)
             if it and not archivos:
                 r = self.ejecutar_musica(it)
-            elif self.est:
-                r = self._continuar(texto, archivos)
+            elif self._pide_stickers(_n(texto)):
+                r = self._extraer_stickers(texto, archivos)
+            elif self._pide_clips(_n(texto)) and not (self.asist is not None and self.asist.activo
+                                                      and self.asist.etapa == "video_largo"):
+                r = self._sacar_clips(texto, archivos)
+            elif self.asist is not None and self.asist.activo and (not archivos or self.asist.acepta(archivos)):
+                r = self.asist.responder(texto, archivos)
+                if r is None:
+                    r = self._nuevo(texto, archivos)
             else:
                 r = self._nuevo(texto, archivos)
         except Exception as e:  # noqa: BLE001
-            self.est = None
             r = self._r(f"Uy, algo falló: {e}\n\nSi quieres, intenta de nuevo.",
-                        [_opc("🎬 Crear un video", "crear")])
+                        [BOTON_EDITAR])
         self._anotar(texto, r)
         return r
+
+    # ------------------------------------------------------------------ editora con línea de tiempo
+    SALIR_EDITOR = ("cerrar proyecto", "salir del editor", "salir del proyecto", "terminar proyecto")
+
+    def _usar_agente(self, texto, vids_subidos):
+        """La editora con herramientas se encarga si mandan un video o si ya hay un proyecto abierto.
+        LUNA_EDITOR_AGENTE=0 en el .env vuelve al asistente anterior."""
+        if os.getenv("LUNA_EDITOR_AGENTE", "1") == "0" or not (GM.disponible() or self.client):
+            return False                     # el cerebro es Gemini; Groq es el respaldo
+        x = _n(texto)
+        if self.agente is not None and self.agente.activo and any(s in x for s in self.SALIR_EDITOR):
+            return True
+        # una vez que empezó una sesión de edición, todo sigue con la editora (aunque el primer turno fallara)
+        return bool(vids_subidos) or self.agente is not None
+
+    def _editar_con_agente(self, texto, archivos):
+        from tools.agente_editor import AgenteEditor
+        if any(s in _n(texto) for s in self.SALIR_EDITOR):
+            nombre = self.agente.proyecto.d["nombre"]
+            self.agente = None
+            return self._r(f"Listo, cerré el proyecto «{nombre}». Queda guardado en la carpeta proyectos/. "
+                           f"Mándame otro video cuando quieras.", [BOTON_EDITAR])
+        prompt = cargar_prompt_luna()
+        if not prompt:
+            return self._r("No encuentro mi prompt de editora en la carpeta prompts/ (luna_editora.md). "
+                           "Sin él no edito con la línea de tiempo; revisa que el archivo esté ahí.", [BOTON_EDITAR])
+        if self.agente is None:
+            self.agente = AgenteEditor(self.client, prompt, on_estado=self._estado)
+        else:
+            self.agente.prompt = prompt                  # por si editaste el archivo mientras tanto
+            self.agente.on_estado = self._estado
+        self._prog = set()
+        r = self.agente.responder(texto, archivos)
+        out = self._r(r["texto"], r["opciones"], r["video"])
+        out["fallos"] = r["fallos"]
+        return out
 
     def _anotar(self, usuario, r):
         """Todo lo que se dijo (también lo que no vino de la IA) queda en la memoria de la charla."""
@@ -755,7 +613,7 @@ Reglas:
         if len(vids) < 2:
             return self._r("Para la pantalla dividida mándame DOS videos con el botón 📎 (el primero va arriba y el "
                            "segundo abajo), o ponlos en tu carpeta de videos y dime, por ejemplo: «compara arriba "
-                           "video1 y abajo video2».", [_opc("🎬 Crear un video", "crear")])
+                           "video1 y abajo video2».", [BOTON_EDITAR])
         mt = re.search(r"(?:texto|caption|con el texto)\s*[:=]?\s*[«\"“']?(.+?)[»\"”']?\s*$", texto, flags)
         mm = re.search(r"marca(?: de agua)?\s+(@[\w\.\-]+)", texto, re.I)
         audio = "ambos" if any(k in x for k in ("audio de los dos", "audio de ambos")) else \
@@ -767,12 +625,12 @@ Reglas:
                             tema="oscuro" if any(k in x for k in ("fondo oscuro", "fondo negro", "tema oscuro")) else "claro",
                             progreso=self._estado, duracion="largo" if "el mas largo" in x else "corto")
         except Exception as e:  # noqa: BLE001
-            return self._r(f"No pude armar la pantalla dividida: {e}", [_opc("🎬 Crear un video", "crear")])
+            return self._r(f"No pude armar la pantalla dividida: {e}", [BOTON_EDITAR])
         lineas = [f"Listo ✨ Pantalla dividida de {r['duracion']:.0f} s: «{os.path.basename(vids[0])}» arriba y "
                   f"«{os.path.basename(vids[1])}» abajo.", f"Vertical 9:16: {r['archivos']['vertical']}"]
         lineas += [f"Aviso: {a}" for a in r["avisos"]]
         return self._r("\n".join(lineas), [_opc("✂️ Editar otro video", "editar_video"),
-                                           _opc("🎬 Crear un video", "crear")], video=r["archivos"]["vertical"])
+                                           BOTON_EDITAR], video=r["archivos"]["vertical"])
 
     @staticmethod
     def _confirma_pendiente(x):
@@ -789,7 +647,7 @@ Reglas:
                                       r"video (normal|mio|personal)", x) and getattr(self, "_ultima_edicion", None):
             return True
         hay_video = any(a.lower().endswith(BIB.EXT_VIDEO_EDITAR) for a in archivos)
-        if hay_video and not any(k in x for k in ("video de robux", "video de diamantes", "video promocional", "reel de ")):
+        if hay_video and not any(k in x for k in ("video promocional",)):
             return True
         ult = getattr(self, "_ultima_edicion", None)
         if ult and not archivos and not any(k in x for k in ("crea", "hazme", "haz un", "haz otro", "publica",
@@ -990,7 +848,7 @@ Reglas:
         if not ruta and ult and "ajustar este video" in x:
             return self._r("¿Qué le cambio a ese video? Dime, por ejemplo: «sin zoom», «más rápido», «sin stickers», "
                            "«solo vertical», «subtítulos clásicos», «corta los silencios», «con música».",
-                           [_opc("🎬 Crear un video", "crear")])
+                           [BOTON_EDITAR])
         if not ruta and ult and os.path.exists(ult["ruta"]) and (self._opciones_edicion(x) or
                                                                  any(k in x for k in ("otra vez", "de nuevo",
                                                                                       "vuelve a editar"))):
@@ -1013,8 +871,21 @@ Reglas:
                                [_opc(f"✂️ Editar: {os.path.basename(t)}", "editar_video") for t in todos[:6]])
             else:
                 return self._r("Mándame el video con el botón 📎, o ponlo en tu carpeta de videos y dime "
-                               f"«edita mi video»:\n{BIB.CARPETA_VIDEOS}", [_opc("🎬 Crear un video", "crear")])
+                               f"«edita mi video»:\n{BIB.CARPETA_VIDEOS}", [BOTON_EDITAR])
         opciones = self._opciones_edicion(x)
+        pide_auto = any(k in x for k in ("editalo ya", "hazlo directo", "sin preguntar", "edicion automatica"))
+        if not pide_auto and (archivos or not opciones):  # video nuevo: la IA lo mira y PREGUNTA antes de editar
+            asist = self._asistente()
+            if asist is None:
+                return self._r("⚠️ No pude abrir el asistente de edición, así que no edité nada (no quiero editar sin "
+                               f"preguntarte).\n\nError: {getattr(self, 'error_asist', '')}\n\nSuele pasar cuando falta "
+                               "copiar algún archivo de la carpeta «tools» (asistente_edicion.py, dj.py, gemini.py, "
+                               "ritmos.py, modo_amv.py, recorte.py, utilidades_media.py) o falta instalar algo: "
+                               "pip install -r requirements.txt\n\nSi quieres que lo edite igual en automático, "
+                               "escríbeme «edítalo ya».", [BOTON_EDITAR])
+            if archivos and texto.strip() and asist._es_orden_libre(texto, "modo", ruta):
+                return asist.libre_directo(ruta, texto, archivos)      # «quítale los primeros 5 s»: sin preguntas
+            return asist.iniciar(ruta, texto)
         mt = re.search(r"titulo\s*[:=]?\s*[\"«“']([^\"»”']{3,70})", texto, re.I) or \
             re.search(r"titulo\s*[:=]\s*(.{3,70})$", texto, re.I)
         if mt:
@@ -1025,10 +896,10 @@ Reglas:
             self._estado("Armando el plan de edición…")
             try:
                 r = ED.editar(ruta, formatos, progreso=self._estado, solo_plan=True,
-                              llm_json=self._llm_json if self.client else None,
-                              llm_vision=self._llm_vision if self.client else None, **opciones)
+                              llm_json=self._llm_json if self.ia else None,
+                              llm_vision=self._llm_vision if self.ia else None, **opciones)
             except Exception as e:  # noqa: BLE001
-                return self._r(f"No pude armar el plan: {e}", [_opc("🎬 Crear un video", "crear")])
+                return self._r(f"No pude armar el plan: {e}", [BOTON_EDITAR])
             self._edicion_pendiente = (ruta, dict(opciones, semilla=r["semilla"]), formatos)   # mismo plan al confirmar
             lineas = []
             if quiere_ideas:
@@ -1037,13 +908,21 @@ Reglas:
             lineas += [f"Esto es lo que le pondría a «{os.path.basename(ruta)}»:"] + ["• " + p for p in r["plan"]]
             lineas += [f"Aviso: {a}" for a in r["avisos"]]
             return self._r("\n".join(lineas), [_opc("✅ Sí, edítalo así", "editalo_asi"),
-                                               _opc("🎬 Crear un video", "crear")])
+                                               BOTON_EDITAR])
         return self._correr_edicion(ED, ruta, formatos, opciones)
 
     def _llm_vision(self, imagenes_b64, texto, max_tokens=1400):
-        """Un modelo con visión (Groq) mira los cuadros y responde JSON. None si falla."""
+        """Un modelo con visión (Gemini o Groq) mira los cuadros y responde JSON. None si falla."""
+        if GM.disponible():
+            try:
+                d = GM.vision(imagenes_b64, texto, max(max_tokens, 1400))
+                if isinstance(d, dict):
+                    return d
+            except Exception:  # noqa: BLE001
+                pass
         if not self.client:
             return None
+        imagenes_b64 = imagenes_b64[:5]                          # Groq acepta máximo 5 imágenes
         from tools.efectos_video import MODELO_VISION
         contenido = [{"type": "text", "text": texto}] + [
             {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + b}} for b in imagenes_b64]
@@ -1099,14 +978,30 @@ Reglas:
                   "un mini video gracioso de reacción" + ("" if n_mini else " (pon clips en tu carpeta minivideos)")]
         return "💡 Mis ideas:\n" + "\n".join("• " + i for i in ideas)
 
+    def _asistente(self):
+        """El asistente que mira el video, pregunta y enseña previews (se crea la primera vez que se usa)."""
+        if self.asist is None:
+            try:
+                from tools.asistente_edicion import AsistenteEdicion
+                self.asist = AsistenteEdicion(self)
+                self.error_asist = ""
+            except Exception as e:  # noqa: BLE001
+                import traceback
+                traceback.print_exc()
+                ultimo = traceback.extract_tb(e.__traceback__)[-1]
+                self.error_asist = (f"{e.__class__.__name__}: {str(e)[:160]} "
+                                    f"(en {os.path.basename(ultimo.filename)}, línea {ultimo.lineno})")
+                return None
+        return self.asist
+
     def _correr_edicion(self, ED, ruta, formatos, opciones):
         self._estado("Empezando a editar tu video…")
         try:
             r = ED.editar(ruta, formatos, progreso=self._estado,
-                          llm_json=self._llm_json if self.client else None,
-                          llm_vision=self._llm_vision if self.client else None, **opciones)
+                          llm_json=self._llm_json if self.ia else None,
+                          llm_vision=self._llm_vision if self.ia else None, **opciones)
         except Exception as e:  # noqa: BLE001
-            return self._r(f"No pude editar ese video: {e}", [_opc("🎬 Crear un video", "crear")])
+            return self._r(f"No pude editar ese video: {e}", [BOTON_EDITAR])
         arch = r["archivos"]
         self._ultima_edicion = {"ruta": ruta, "opciones": {k: v for k, v in opciones.items() if k != "semilla"},
                                 "formatos": formatos}
@@ -1128,73 +1023,136 @@ Reglas:
         lineas += [f"Aviso: {a}" for a in r["avisos"]]
         return self._r("\n".join(lineas), [_opc("✏️ Ajustar este video", "ajustar_video"),
                                            _opc("✂️ Editar otro video", "editar_video"),
-                                           _opc("🎬 Crear un video", "crear")],
+                                           BOTON_EDITAR],
                        video=arch.get("horizontal") or arch.get("vertical"))
+
+    # ------------------------------------------------------------------ sacar stickers de MIS videos
+    @staticmethod
+    def _pide_stickers(x):
+        verbo = r"(extrae|extraer|extraeme|extraelos|saca|sacar|sacame|sacale|sacales|recorta|recortale|recortar)"
+        return bool(re.search(rf"\b{verbo}\w*\b.{{0,45}}\b(stickers?|pegatinas|calcomanias|memes?)\b", x) or
+                    re.search(r"\b(stickers?|pegatinas)\b.{0,30}\b(de|del) (mis |este |estos |el |los |cada )?"
+                              r"(videos?|clips?)\b", x) and re.search(r"\b(extrae|saca|recorta|hacer|haz|crea)", x))
+
+    def _extraer_stickers(self, texto, archivos):
+        from tools import extraer_stickers as XS
+        x = _n(texto)
+        ok, motivo = XS.disponible()
+        if not ok:
+            return self._r("⚠️ " + motivo, [BOTON_EDITAR])
+        vids = [a for a in archivos if a.lower().endswith(BIB.EXT_VIDEO_EDITAR)]
+        if not vids and any(k in x for k in ("este video", "ese video", "el video")) and \
+                getattr(self, "ultimo_archivo_subido", None) and os.path.exists(self.ultimo_archivo_subido):
+            vids = [self.ultimo_archivo_subido]
+        if not vids:
+            todos = BIB.listar("videos")
+            nombre = re.sub(r"\b(extrae|extraer|saca|sacar|sacale|recorta|los|las|el|la|de|del|mis|mi|videos?|stickers?|"
+                            r"pegatinas|animados?|personajes?|por favor|porfa|dame|para|este|ese)\b", " ", x)
+            nombre = re.sub(r"\s+", " ", nombre).strip()
+            hallados = BIB.buscar("videos", nombre, 3, 0.5) if len(nombre) >= 3 else []
+            vids = hallados or todos
+        if not vids:
+            return self._r("Mándame los videos con el botón 📎, o ponlos en tu carpeta de videos y dime «extrae los "
+                           f"stickers de mis videos»:\n{BIB.CARPETA_VIDEOS}", [BOTON_EDITAR])
+        if re.search(r"\b(pegad\w+|encima|overlay|montad\w+|memes?|ya (puest|salen)\w*|que (salen|le pusieron|puso))\b", x):
+            self._estado(f"Buscando los stickers pegados en {len(vids)} video(s)… (~20 s por cada minuto de video)")
+            rp = XS.extraer_pegados(vids, None, self._estado)
+            if not rp["total"]:
+                return self._r("No encontré stickers pegados encima de ese video 🤔 Si sí los tiene, dime en qué "
+                               "segundo salen y los recorto a mano.\n" + "\n".join(rp["avisos"]), [BOTON_EDITAR])
+            return self._r(f"Listo ✨ encontré {rp['total']} stickers pegados y los guardé en:\n{rp['carpeta']}\n\n"
+                           + rp["lista"] + "\n\nLa lista también quedó en lista_stickers_pegados.txt. Renómbralos "
+                           "como quieras (Luna usa el nombre del archivo para ponerlos cuando se dice esa palabra)."
+                           + ("\n" + "\n".join("⚠️ " + a for a in rp["avisos"][:3]) if rp["avisos"] else ""),
+                           [BOTON_EDITAR])
+        m = re.search(r"(\d{1,2})\s*(?:stickers?|pegatinas|por video|de cada)", x)
+        cuantos = max(1, min(40, int(m.group(1)))) if m else 10
+        ma = re.search(r"(\d{1,2})\s*animad", x)
+        animados = max(0, min(10, int(ma.group(1)))) if ma else (3 if "animad" in x else 0)
+        estilo = "personas" if any(k in x for k in ("personas", "gente", "real", "streamer", "youtuber")) else \
+            "general" if any(k in x for k in ("gameplay", "juego", "objetos", "general")) else "anime"
+        self._estado(f"Sacando stickers de {len(vids)} video(s)… (tarda ~1 min por video)")
+        r = XS.extraer_varios(vids, None, cuantos, animados, estilo, "sin borde" not in x, "alta", self._estado)
+        lineas = [f"Listo ✨ {r['total_estaticos']} stickers y {r['total_animados']} animados guardados en:",
+                  r["carpeta"] or str(BIB.CARPETA_GIFS), ""]
+        for nom, rv in r["por_video"].items():
+            lineas.append(f"• {nom}: {len(rv['estaticos'])} fijos + {len(rv['animados'])} animados")
+        for rv in r["por_video"].values():
+            if rv.get("hoja"):
+                lineas.append(f"\n👀 Mira cómo quedaron: {rv['hoja']}")
+                break
+        lineas += [f"⚠️ {a}" for a in r["avisos"][:4]]
+        lineas.append("\nLuna los usa solos en tus edits (los que no son AMV). Si alguno no te gusta, bórralo de la "
+                      "carpeta gifs/.")
+        return self._r("\n".join(lineas), [BOTON_EDITAR])
+
+    # ------------------------------------------------------------------ clips cortos de un video largo
+    @staticmethod
+    def _pide_clips(x):
+        if re.search(r"\b(stickers?|pegatinas)\b", x):
+            return False
+        return bool(re.search(r"\b(saca|sacar|sacale|sacame|haz|hazme|hacer|crea|creame|corta|cortame|divide|"
+                              r"dividelo|parte|partelo|convierte|conviertelo)\w*\b.{0,45}\b(clips?|shorts|reels|"
+                              r"tiktoks|videos? cortos|cortos)\b", x))
+
+    def _sacar_clips(self, texto, archivos):
+        """«sácale 5 clips a este video» -> clips verticales de 20–60 s con subtítulos (tools/clips.py)."""
+        from tools import clips as CL
+        x = _n(texto)
+        vids = [a for a in archivos if a.lower().endswith(BIB.EXT_VIDEO_EDITAR)]
+        if not vids and getattr(self, "ultimo_archivo_subido", None) and os.path.exists(self.ultimo_archivo_subido):
+            vids = [self.ultimo_archivo_subido]
+        if not vids:
+            nombre = re.sub(r"\b(saca|sacar|sacale|sacame|haz|hazme|clips?|shorts|reels|cortos|de|del|el|la|mi|"
+                            r"video|este|ese|por favor|porfa|\d+)\b", " ", x)
+            nombre = re.sub(r"\s+", " ", nombre).strip()
+            vids = BIB.buscar("videos", nombre, 1, 0.5) if len(nombre) >= 3 else []
+        if not vids:
+            return self._r("Mándame el video largo con el botón 📎 y dime «sácale 5 clips» 📱", [BOTON_EDITAR])
+        m = re.search(r"\b([1-9]|1[0-5])\s*(?:clips?|shorts|reels|tiktoks|videos|cortos)", x)
+        n = int(m.group(1)) if m else 5
+        portada = bool(re.search(r"\b(portadas?|miniaturas?)\b", x)) and "sin portada" not in x
+        ia = getattr(self, "ia", bool(self.client))
+        self._estado(f"Buscando los {n} mejores momentos para clips…")
+        res = CL.hacer_clips(vids[0], n=n, llm_json=self._llm_json if ia else None,
+                             llm_vision=self._llm_vision if ia else None, progreso=self._estado, portada=portada,
+                             limpiar="sin limpiar" not in x, subtitulos="sin subtitulos" not in x)
+        if not res["clips"]:
+            return self._r("No pude sacar clips de ese video 😕\n" + "\n".join(res["avisos"][:4]), [BOTON_EDITAR])
+        lineas = [f"Listo ✨ {len(res['clips'])} clips verticales en:\n{res['carpeta']}", ""]
+        for k, c in enumerate(res["clips"], 1):
+            mm = lambda s_: f"{int(s_ // 60)}:{int(s_ % 60):02d}"  # noqa: E731
+            lineas.append(f"{k}) {mm(c['inicio'])}–{mm(c['fin'])} · «{c.get('titulo') or 'momento'}»")
+        lineas += [f"⚠️ {a}" for a in res["avisos"][:4]]
+        if not portada:
+            lineas.append("\n¿Les hago portada? Dime «sácale 5 clips con portada».")
+        return self._r("\n".join(lineas), [BOTON_EDITAR], video=res["clips"][0]["archivo"])
 
     def _nuevo(self, texto, archivos):
         x = _n(texto)
+        if self._pide_stickers(x):                           # sacar stickers de mis videos
+            return self._extraer_stickers(texto, archivos)
         if self._pide_comparar(x, archivos):                 # dos videos, uno arriba y otro abajo
             return self._comparar_videos(texto, archivos)
         if self._pide_editar_mi_video(x, archivos):          # editar MIS videos (antes que los botones sueltos)
             return self._editar_mi_video(texto, archivos)
         # Botones sueltos
-        if x in ("crear", "crear un video", "nuevo video", "otro video"):
-            return self._iniciar_crear({})
+        if x in ("crear", "crear un video", "nuevo video", "otro video", "editar video", "editar_video", "editar"):
+            return self._pedir_video()
         if x == "me gusta":
-            return self._r("¡Qué bueno! 🔥 Cuando quieras, hacemos otro o lo seguimos puliendo.",
-                           [_opc("🎬 Crear otro video", "crear"), _opc("✏️ Seguir editando", "editar")])
-        if x in ("editar", "seguir editando", "editar este video") or any(k in x for k in FRASES_NO_ME_GUSTA):
-            if not self.ultimo:
-                return self._r("Todavía no hay un video para editar. ¿Creamos uno?",
-                               [_opc("🎬 Crear un video", "crear")])
-            return self._menu_editar()
+            return self._r("¡Qué bueno! 🔥 Cuando quieras, editamos otro o lo seguimos puliendo.",
+                           [BOTON_EDITAR])
+        return self._charla(texto)
 
-        if not archivos and not self._parece_orden_video(x):
-            return self._charla(texto)               # conversación normal: va directo, sin esperar al intérprete
-
-        d = self._interpretar(texto)
-        ops = d["opciones"]
-        self._clasificar_archivos(texto, archivos, ops)
-
-        if d["accion"] == "crear":
-            return self._iniciar_crear(ops, d.get("producto"))
-        if d["accion"] == "editar":
-            if not self.ultimo:
-                return self._r("Todavía no hay un video para editar. ¿Creamos uno?",
-                               [_opc("🎬 Crear un video", "crear")])
-            extra = {k: d.get(k) for k in ("regenerar_guion", "regenerar_imagenes", "variar_animaciones")
-                     if d.get(k)}
-            if d.get("textos"):
-                extra["textos"] = d["textos"]
-            if not ops and not extra:
-                return self._menu_editar()
-            return self._aplicar_edicion(ops, extra)
-
-        return self._charla(texto, d.get("respuesta"))
-
-    PALABRAS_VIDEO = ("video", "reel", "fondo", "letra", "fuego", "3d", "sticker", "gif", "texto", "titulo",
-                      "editar", "edita", "editalo", "cambia", "cambiale", "quita", "quitale", "ponle", "agrega",
-                      "agregale", "mejora", "mejorar", "mejoralo", "no me gusta", "de nuevo", "otra vez",
-                      "animacion", "efecto", "guion", "voz de", "con voz", "sin voz", "narracion", "genera",
-                      "crea", "hazme", "haz un", "haz otro", "anade", "anadele", "personaje", "banner",
-                      "imagen", "foto", "sin fondo", "recorta")
-    PALABRAS_PRODUCTO = ("robux", "diamante", "free fire", "xbox", "playstation", "ps plus", "spotify", "nitro",
-                         "boost", "game pass", "gamepass")
-
-    def _parece_orden_video(self, x):
-        """¿Parece una orden sobre videos? Si no, se conversa directo (más rápido)."""
-        x = " " + x + " "
-        if any(" " + p + " " in x or p in x for p in self.PALABRAS_VIDEO):
-            return True
-        return any(p in x for p in self.PALABRAS_PRODUCTO) and \
-            any(v in x for v in ("hazme", "haz ", "crea", "genera", "quiero", "dame", "promo"))
+    def _pedir_video(self):
+        return self._r(f"Mándame el video con el clip 📎 (o dime su nombre si está en tu carpeta:\n"
+                       f"{BIB.CARPETA_VIDEOS}).\nLo miro, te pregunto lo justo y lo edito.", [])
 
     def _charla(self, texto, respaldo=None):
         """Conversación normal con Luna: responde por frases para empezar a hablar enseguida."""
         resp = self._llm_stream(texto, on_frase=self._frase_stream) or respaldo or \
-            f"Aquí estoy, {_t()}. Cuando quieras, pídeme un video, por ejemplo: hazme un video de Robux."
-        r = self._r(resp, [_opc("🎬 Crear un video", "crear")] +
-                    ([_opc("✏️ Editar el último video", "editar")] if self.ultimo else []))
+            f"Aquí estoy, {_t()}. Cuando quieras, mándame un video con el clip 📎 y lo edito."
+        r = self._r(resp, [BOTON_EDITAR])
         r["hablado"] = self._llm_respondio and self.on_habla_frase is not None
         if r["hablado"]:
             r["voz"] = ""
@@ -1207,538 +1165,5 @@ Reglas:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _clasificar_archivos(self, texto, archivos, ops):
-        """Si adjuntas archivos junto al mensaje, decide si son stickers o fondo."""
-        if not archivos:
-            return
-        x = _n(texto)
-        anim = [a for a in archivos if a.lower().endswith(EXT_ANIM)]
-        imgs = [a for a in archivos if a.lower().endswith(EXT_IMAGEN)]
-        if "sticker" in x or "gif" in x:
-            anim, imgs = anim + imgs, []
-        if anim:
-            ops["stickers"] = anim
-        if imgs:
-            ops["fondo_modo"] = "archivo"
-            ops["ruta_fondo"] = imgs[:3]
-
-    # ------------------------------------------------------------------ crear (conversación guiada)
-    def _iniciar_crear(self, ops, producto=None):
-        datos = {}
-        if producto:
-            datos["producto"] = producto
-        m = {"estilo_video": "estilo_video", "fondo_modo": "fondo", "tema_fondo": "tema",
-             "ruta_fondo": "ruta_imagen",
-             "estilo_letra": "letra", "efecto_palabra": "efecto", "objeto3d": "objeto3d",
-             "stickers": "stickers", "imagenes": "imagenes", "voz": "voz",
-             "imagenes_sin_fondo": "imagenes_sin_fondo", "banner": "banner", "personaje": "personaje"}
-        for k, v in ops.items():
-            if k in m:
-                datos[k] = v
-        for k in ("palabra_efecto", "sonidos", "cantidad_stickers", "cantidad_imagenes"):
-            if k in ops:
-                datos[k] = ops[k]
-        if "fondo_modo" in datos:
-            datos["fondo_modo"] = OP.normalizar_fondo(datos["fondo_modo"])
-        if isinstance(datos.get("stickers"), list):
-            datos["stickers_archivos"], datos["stickers"] = datos["stickers"], "archivos"
-        if isinstance(datos.get("imagenes"), list):
-            datos["imagenes_archivos"], datos["imagenes"] = datos["imagenes"], "archivos"
-        self.est = {"modo": "crear", "datos": datos, "actual": None, "esperando": None}
-        return self._siguiente()
-
-    def _falta(self, k):
-        d = self.est["datos"]
-        if k == "producto":
-            return "producto" not in d
-        if k == "estilo_video":
-            return "estilo_video" not in d
-        if d.get("estilo_video") == "motion" and k in ("fondo", "letra", "efecto", "objeto3d"):
-            return False        # el estilo motion no usa fondo con IA, letras con efectos ni 3D
-        if k == "imagenes":
-            return "imagenes" not in d
-        if k == "fondo":
-            return "fondo_modo" not in d
-        if k == "letra":
-            return "estilo_letra" not in d
-        if k == "efecto":
-            return "efecto_palabra" not in d
-        if k == "objeto3d":
-            return "objeto3d" not in d
-        if k == "stickers":
-            return "stickers" not in d
-        if k == "voz":
-            return "voz" not in d
-        return False
-
-    def _siguiente(self):
-        est = self.est
-        d = est["datos"]
-        # seguimientos pendientes de la respuesta anterior
-        if d.get("fondo_modo") == "archivo" and not d.get("ruta_fondo"):
-            return self._preguntar("ruta_imagen")
-        if d.get("fondo_modo") == "ia" and "tema_fondo" not in d:
-            return self._preguntar("tema")
-        if d.get("imagenes") == "archivos" and not d.get("imagenes_archivos"):
-            return self._preguntar("imagenes_archivos")
-        if d.get("stickers") == "archivos" and not d.get("stickers_archivos"):
-            return self._preguntar("stickers_archivos")
-        if est["modo"] == "crear":
-            for k in ORDEN_CREAR:
-                if self._falta(k):
-                    return self._preguntar(k)
-            return self._confirmar()
-        return self._aplicar_edicion_desde_estado()
-
-    def _preguntar(self, key):
-        q = PREGUNTAS[key]
-        self.est["actual"] = key
-        opciones = [dict(o) for o in q["opciones"]]
-        texto = q["texto"]
-        if key == "fondo" and self.est["modo"] == "crear":
-            opciones.append(_opc("🎲 Sorpréndeme (todo automático)", "sorprendeme"))
-        reco = self._reco(key)
-        if key == "tema":
-            prod = self.est["datos"].get("producto")
-            e = ESTILO_PRODUCTO.get(prod)
-            if e:
-                opciones.insert(0, _opc("💡 " + e["tema"], e["tema"]))
-                texto += f"\n\nTe sugiero: «{e['tema']}», {_t()}."
-        elif reco:
-            frase, valor = reco
-            texto += f"\n\n💡 {frase}"
-            for o in opciones:
-                if o["valor"] == valor:
-                    o["texto"] = "⭐ " + o["texto"]
-        return self._r(texto, opciones)
-
-    def _por_nombre(self, key, texto):
-        """Si escribiste el nombre de un archivo de tus carpetas (ej: «usa logo»), lo elige. True si lo logró."""
-        d = self.est["datos"]
-        if key == "fondo":
-            rutas = BIB.buscar("imagenes", texto, 3)
-            if rutas:
-                d["fondo_modo"], d["ruta_fondo"] = "archivo", rutas
-                d.pop("tema_fondo", None)
-        elif key == "imagenes":
-            rutas = BIB.buscar("imagenes", texto, 4)
-            if rutas:
-                d["imagenes"], d["imagenes_archivos"] = "archivos", rutas
-        elif key == "stickers":
-            rutas = BIB.buscar("gifs", texto, 4)
-            if rutas:
-                d["stickers"], d["stickers_archivos"] = "archivos", rutas
-        else:
-            return False
-        self._ultimos_nombres = [os.path.basename(r) for r in rutas] if rutas else []
-        return bool(rutas)
-
-    def _continuar(self, texto, archivos):
-        est = self.est
-        x = _n(texto)
-        key = est["actual"]
-        if x in ("cancelar", "cancela", "salir", "olvidalo"):
-            self.est = None
-            return self._r("Listo, cancelé. ¿Qué hacemos?", [_opc("🎬 Crear un video", "crear")])
-
-        if est["esperando"] == "confirmar":
-            return self._responder_confirmacion(x)
-        if est["esperando"] == "menu_editar":
-            return self._responder_menu_editar(texto, x)
-        if est["esperando"] == "texto_nuevo":
-            return self._responder_texto_nuevo(texto)
-        if est["esperando"] == "cambiar_algo":
-            return self._responder_cambiar_algo(x)
-
-        d = est["datos"]
-        # --- archivos que llegan por el clip / botones
-        if key == "ruta_imagen":
-            imgs = [a for a in archivos if a.lower().endswith(EXT_IMAGEN)] or \
-                   ([texto.strip('" ')] if texto and os.path.exists(texto.strip('" ')) else [])
-            if not imgs:
-                return self._r("No recibí la imagen. Usa el botón para elegirla.", PREGUNTAS["ruta_imagen"]["opciones"])
-            d["ruta_fondo"] = imgs[:3]
-            return self._siguiente()
-        if key == "imagenes_archivos":
-            fs = [a for a in archivos if a.lower().endswith(EXT_ANIM + EXT_IMAGEN)]
-            if not fs:
-                return self._r("No recibí imágenes. Usa el botón para elegirlas.",
-                               PREGUNTAS["imagenes_archivos"]["opciones"])
-            d["imagenes_archivos"] = fs
-            return self._siguiente()
-        if key == "imagenes" and texto and re.search(r"sin fondo|quit\w*\s+(?:el\s+)?fondo|recort|transparente", x):
-            d["imagenes_sin_fondo"] = True
-        if key in ("fondo", "imagenes", "stickers") and texto and not archivos and not x.isdigit() \
-                and self._por_nombre(key, texto):
-            r = self._siguiente()
-            r["texto"] = f"Listo, uso: {', '.join(self._ultimos_nombres)}.\n\n" + r["texto"]
-            return r
-        if key == "stickers_archivos":
-            fs = [a for a in archivos if a.lower().endswith(EXT_ANIM + EXT_IMAGEN)]
-            if not fs:
-                return self._r("No recibí archivos. Usa el botón para elegirlos.",
-                               PREGUNTAS["stickers_archivos"]["opciones"])
-            d["stickers_archivos"] = fs
-            return self._siguiente()
-
-        # --- respuestas normales
-        if key == "tema":
-            if x in ("tu decide", "tú decide", "tu decides", "decide", "cualquiera", "") or "tu decide" in x:
-                d["tema_fondo"] = ""
-            else:
-                d["tema_fondo"] = texto.replace("💡", "").strip()
-            return self._siguiente()
-
-        valor = self._valor_opcion(key, texto, x)
-        if valor is None:
-            return self._r("No te entendí esa 😅 Elige una de las opciones:", PREGUNTAS[key]["opciones"])
-
-        if key == "producto":
-            d["producto"] = valor
-        elif key == "fondo":
-            if valor == "sorprendeme":
-                for k, kd in (("fondo_modo", "ia"), ("tema_fondo", ""), ("estilo_letra", "variado"),
-                              ("efecto_palabra", "fuego"), ("objeto3d", "auto"), ("stickers", "ninguno"),
-                              ("voz", "ninguna")):
-                    d.setdefault(k, kd)
-                if est["modo"] == "crear" and "producto" not in d:
-                    return self._preguntar("producto")
-                return self._siguiente()
-            d["fondo_modo"] = valor
-            if valor != "ia":
-                d.pop("tema_fondo", None)
-            if valor != "archivo":
-                d.pop("ruta_fondo", None)
-            else:
-                imgs = [f for f in archivos if f.lower().endswith(EXT_IMAGEN)]
-                if imgs:
-                    d["ruta_fondo"] = imgs[:3]
-        elif key == "estilo_video":
-            d["estilo_video"] = valor
-        elif key == "letra":
-            d["estilo_letra"] = valor
-        elif key == "efecto":
-            d["efecto_palabra"] = valor
-        elif key == "objeto3d":
-            d["objeto3d"] = valor
-        elif key == "imagenes":
-            if valor == "carpeta":
-                if not BIB.listar("imagenes"):
-                    return self._r(f"Tu carpeta de imágenes está vacía:\n{BIB.CARPETA_IMAGENES}\n"
-                                   "Pon ahí tus fotos, o elige otra opción.", PREGUNTAS["imagenes"]["opciones"])
-                d["cantidad_imagenes"] = BIB.cantidad_pedida(texto, 3)
-            d["imagenes"] = valor
-            if valor != "archivos":
-                d.pop("imagenes_archivos", None)
-            else:
-                fs = [f for f in archivos if f.lower().endswith(EXT_ANIM + EXT_IMAGEN)]
-                if fs:
-                    d["imagenes_archivos"] = fs
-        elif key == "stickers":
-            if valor == "carpeta" and not ST.listar_carpeta():
-                return self._r(f"Tu carpeta de stickers está vacía:\n{ST.CARPETA_STICKERS}\n"
-                               "Pon ahí tus GIF/PNG, o elige otra opción.", PREGUNTAS["stickers"]["opciones"])
-            if valor == "tendencia" and not (os.getenv("GIPHY_API_KEY") or os.getenv("TENOR_API_KEY")):
-                return self._r("Para buscar stickers en tendencia necesito una clave gratis de Giphy en tu "
-                               ".env (developers.giphy.com → Create an App → API):\n\nGIPHY_API_KEY=tu_clave\n\n"
-                               "Mientras tanto, ¿qué prefieres?", PREGUNTAS["stickers"]["opciones"])
-            d["stickers"] = valor
-            if valor != "archivos":
-                d.pop("stickers_archivos", None)
-            else:
-                fs = [f for f in archivos if f.lower().endswith(EXT_ANIM + EXT_IMAGEN)]
-                if fs:
-                    d["stickers_archivos"] = fs
-        elif key == "voz":
-            d["voz"] = valor
-        return self._siguiente()
-
-    def _valor_opcion(self, key, texto, x):
-        q = PREGUNTAS[key]
-        ops = list(q["opciones"])
-        if key == "fondo" and self.est["modo"] == "crear":
-            ops.append(_opc("🎲 Sorpréndeme (todo automático)", "sorprendeme"))
-        if x in ("tu decide", "decide", "cualquiera", "lo que sea", "sorprendeme"):
-            return "sorprendeme" if key == "fondo" and self.est["modo"] == "crear" else \
-                DEFECTOS.get({"letra": "letra", "efecto": "efecto", "objeto3d": "objeto3d",
-                              "stickers": "stickers", "voz": "voz", "fondo": "fondo",
-                              "estilo_video": "estilo_video"}.get(key, key))
-        for o in ops:                                   # por etiqueta del botón
-            if x and x == _n(o["texto"]):
-                return o["valor"]
-        if x.isdigit() and 1 <= int(x) <= len(ops):     # por número
-            return ops[int(x) - 1]["valor"]
-        if key == "producto":
-            r = self._heuristica(texto)["producto"]
-            return r
-        if key == "fondo":
-            v = OP.normalizar_fondo(texto)
-            return v if any(w in x for w in ("ia", "i a", "genera", "inteligencia", "negro", "marca",
-                                             "verde", "imagen", "archivo", "mi ", "solo letra")) else None
-        if key == "estilo_video":
-            if any(k in x for k in ("motion", "tarjeta", "limpi", "marca")):
-                return "motion"
-            if any(k in x for k in ("clasic", "efecto", "fuego", "fondo")):
-                return "clasico"
-            return None
-        if key == "letra":
-            return OP.normalizar_estilo_letra(texto)
-        if key == "efecto":
-            return OP.normalizar_efecto(texto) or "ninguno"
-        if key == "objeto3d":
-            return OP.normalizar_objeto3d(texto)
-        if key == "imagenes":
-            if any(k in x for k in ("carpeta", "algunas", "azar", "agarra", "cualquiera")):
-                return "carpeta"
-            if "sin" in x or "ninguna" in x or x in ("no", "ninguno"):
-                return "ninguno"
-            return None
-        if key == "stickers":
-            if "tendencia" in x or "moda" in x or "buscar" in x:
-                return "tendencia"
-            if "carpeta" in x:
-                return "carpeta"
-            if "sin" in x or "no" == x:
-                return "ninguno"
-            return None
-        if key == "voz":
-            if "hombre" in x:
-                return "hombre"
-            if "mujer" in x:
-                return "mujer"
-            if "sin" in x or "no" in x or "ninguna" in x:
-                return "ninguna"
-        return None
 
     # ------------------------------------------------------------------ confirmar y generar
-    @staticmethod
-    def _txt_stickers(d):
-        return {"carpeta": "los de tu carpeta", "archivos": self_n(len(d.get('stickers_archivos') or [])),
-                "tendencia": "en tendencia (Giphy)", "ninguno": "sin stickers"}.get(d.get("stickers", "ninguno"), "sin stickers")
-
-    @staticmethod
-    def _txt_imagenes(d):
-        base = {"carpeta": f"{d.get('cantidad_imagenes', 3)} al azar de tu carpeta",
-                "archivos": self_n(len(d.get('imagenes_archivos') or [])),
-                "ninguno": "ninguna"}.get(d.get("imagenes", "ninguno"), "ninguna")
-        extra = []
-        if d.get("imagenes_sin_fondo"):
-            extra.append("sin fondo")
-        if d.get("banner") not in (None, "ninguno"):
-            extra.append("con banner arriba")
-        if d.get("personaje") not in (None, "ninguno"):
-            extra.append("con personaje sin fondo")
-        return base + (" · " + ", ".join(extra) if extra else "")
-
-    def _resumen_datos(self, d):
-        if d.get("estilo_video") == "motion":
-            return (f"Esto es lo que voy a hacer:\n"
-                    f"• Producto: {NOMBRES_CORTOS[d['producto']]}\n"
-                    f"• Estilo: motion (titulares y tarjetas, subtítulos sincronizados)\n"
-                    f"• Imágenes tuyas: {self._txt_imagenes(d)}\n"
-                    f"• Stickers/GIFs: {self._txt_stickers(d)}\n"
-                    f"• Voz: {d.get('voz', 'ninguna')}")
-        fondo = {"ia": "IA" + (f" (tema: {d['tema_fondo']})" if d.get("tema_fondo") else " (según el producto)"),
-                 "archivo": "tu imagen", "negro": "negro, solo letras", "color": "verde de la marca"}[
-            d.get("fondo_modo", "ia")]
-        st = self._txt_stickers(d)
-        efecto = d.get("efecto_palabra", "fuego")
-        return (f"Esto es lo que voy a hacer:\n"
-                f"• Producto: {NOMBRES_CORTOS[d['producto']]}\n"
-                f"• Fondo: {fondo}\n"
-                f"• Letra: {d.get('estilo_letra', 'variado')}\n"
-                f"• Fuego en una palabra: {'no' if OP.normalizar_efecto(efecto) is None else efecto}\n"
-                f"• Objeto 3D: {d.get('objeto3d', 'auto')}\n"
-                f"• Imágenes tuyas: {self._txt_imagenes(d)}\n"
-                f"• Stickers/GIFs: {st}\n"
-                f"• Voz: {d.get('voz', 'ninguna')}")
-
-    def _confirmar(self):
-        self.est["esperando"] = "confirmar"
-        d = self.est["datos"]
-        return self._r(self._resumen_datos(d) + "\n\n¿Lo genero?",
-                       [_opc("✅ Generar ahora", "ok"), _opc("✏️ Cambiar algo", "cambiar")],
-                       voz=f"Ya tengo todo, {_t()}. ¿Lo genero?")
-
-    def _responder_confirmacion(self, x):
-        if any(k in x for k in ("generar", "ok", "dale", "si", "listo", "hazlo")):
-            return self._generar()
-        if "cambiar" in x:
-            self.est["esperando"] = "cambiar_algo"
-            return self._r("¿Qué quieres cambiar?",
-                           [_opc("Fondo", "fondo"), _opc("Letra", "letra"), _opc("Fuego", "efecto"),
-                            _opc("3D", "objeto3d"), _opc("Stickers", "stickers"), _opc("Voz", "voz"),
-                            _opc("Mis imágenes", "imagenes"), _opc("Estilo de video", "estilo")])
-        return self._r("¿Lo genero o cambias algo?",
-                       [_opc("✅ Generar ahora", "ok"), _opc("✏️ Cambiar algo", "cambiar")])
-
-    def _responder_cambiar_algo(self, x):
-        mapa = {"fondo": ("fondo_modo", "tema_fondo", "ruta_fondo"), "letra": ("estilo_letra",),
-                "fuego": ("efecto_palabra",), "efecto": ("efecto_palabra",), "3d": ("objeto3d",),
-                "sticker": ("stickers", "stickers_archivos"), "voz": ("voz",),
-                "imagenes": ("imagenes", "imagenes_archivos", "cantidad_imagenes"),
-                "estilo": ("estilo_video",)}
-        for k, claves in mapa.items():
-            if k in x:
-                for c in claves:
-                    self.est["datos"].pop(c, None)
-                self.est["esperando"] = None
-                return self._siguiente()
-        return self._confirmar()
-
-    def _kwargs_desde_datos(self, d):
-        kw = dict(estilo_video=d.get("estilo_video", "clasico"),
-                  voz=d.get("voz", "ninguna"), fondo_modo=d.get("fondo_modo", "ia"),
-                  ruta_fondo=d.get("ruta_fondo"), tema_fondo=d.get("tema_fondo", ""),
-                  estilo_letra=d.get("estilo_letra", "variado"),
-                  efecto_palabra=d.get("efecto_palabra", "fuego"),
-                  palabra_efecto=d.get("palabra_efecto", ""), objeto3d=d.get("objeto3d", "auto"))
-        st = d.get("stickers", "ninguno")
-        if isinstance(st, list):
-            kw["stickers"] = st
-        elif st == "archivos":
-            kw["stickers"] = d.get("stickers_archivos") or []
-        else:
-            kw["stickers"] = st
-        if d.get("cantidad_stickers"):
-            kw["cantidad_stickers"] = d["cantidad_stickers"]
-        for k in ("imagenes_sin_fondo", "banner", "personaje"):
-            if k in d:
-                kw[k] = d[k]
-        im = d.get("imagenes", "ninguno")
-        kw["imagenes"] = (d.get("imagenes_archivos") or []) if im == "archivos" else im
-        if d.get("cantidad_imagenes"):
-            kw["cantidad_imagenes"] = d["cantidad_imagenes"]
-        if "sonidos" in d:
-            kw["sonidos"] = d["sonidos"]
-        return kw
-
-    def _generar(self):
-        d = self.est["datos"]
-        self._prog = set()
-        self._estado("Empezando…")
-        self._hablar(f"Dame un ratito, {_t()}, que ya me puse a armar tu video.")
-        try:
-            resumen = VP.generar_video_promocional(d["producto"], progreso=self._estado,
-                                                   **self._kwargs_desde_datos(d))
-        except Exception as e:  # noqa: BLE001
-            self.est["esperando"] = "confirmar"
-            return self._r(f"No pude generar el video: {e}\n\nTus opciones siguen guardadas.",
-                           [_opc("🔁 Reintentar", "ok"), _opc("✏️ Cambiar algo", "cambiar")])
-        self.est = None
-        self.ultimo = VP.ultimo_proyecto()
-        return self._tras_video("¡Listo! 🎬 Tu video está hecho.", resumen)
-
-    def _tras_video(self, encabezado, resumen):
-        pr = self.ultimo
-        aviso = pr.get("aviso_stickers") if pr else ""
-        texto = encabezado
-        if aviso:
-            texto += f"\n\n⚠️ {aviso}"
-        texto += "\n\n¿Qué te parece? Si algo no te gusta, dime qué y edito ESE MISMO video (no hago otro desde cero)."
-        voz = (f"Listo, {_t()}, ya quedó tu video. ¿Qué tal te parece? Si algo no te gusta, dime qué y lo edito."
-               if "Edité" not in encabezado else
-               f"Listo, {_t()}, ya lo edité. ¿Cómo quedó? Si quieres otro cambio, dime.")
-        return self._r(texto, [_opc("👍 Me gusta", "ok"), _opc("✏️ Editar este video", "editar"),
-                               _opc("🎬 Crear otro", "crear")],
-                       video=pr["ruta_video"] if pr else None, voz=voz)
-
-    # ------------------------------------------------------------------ editar el MISMO video
-    def _menu_editar(self):
-        self.est = {"modo": "editar", "datos": {}, "actual": None, "esperando": "menu_editar"}
-        return self._r("¿Qué quieres cambiar? Puedes tocar un botón o escribirlo "
-                       "(ej: «ponle fondo negro y solo letras», «quítale el fuego», «más stickers»).",
-                       MENU_EDITAR)
-
-    def _responder_menu_editar(self, texto, x):
-        for o in MENU_EDITAR:
-            if x == _n(o["texto"]) or x == o["valor"]:
-                return self._elegir_menu(o["valor"])
-        # texto libre: interpretarlo como cambios
-        self.est = None
-        d = self._interpretar(texto)
-        ops = d["opciones"]
-        extra = {k: d.get(k) for k in ("regenerar_guion", "regenerar_imagenes", "variar_animaciones") if d.get(k)}
-        if d.get("textos"):
-            extra["textos"] = d["textos"]
-        if not ops and not extra:
-            return self._menu_editar()
-        return self._aplicar_edicion(ops, extra)
-
-    def _elegir_menu(self, valor):
-        est = self.est
-        est["esperando"] = None
-        if valor == "animaciones":
-            self.est = None
-            return self._aplicar_edicion({}, {"variar_animaciones": True})
-        if valor == "guion":
-            self.est = None
-            return self._aplicar_edicion({}, {"regenerar_guion": True})
-        if valor == "textos":
-            est["esperando"] = "texto_nuevo"
-            return self._r("Dime qué texto cambiar y por cuál. Ejemplos:\n"
-                           "• «el título del inicio: ¡Compra diamantes ya!»\n"
-                           "• «el letrero grande: Diamantes FF»\n"
-                           "• «la llamada final: ¡Escríbenos!»")
-        return self._preguntar({"fondo": "fondo", "letra": "letra", "efecto": "efecto",
-                                "objeto3d": "objeto3d", "stickers": "stickers", "voz": "voz",
-                                "imagenes": "imagenes"}[valor])
-
-    def _responder_texto_nuevo(self, texto):
-        self.est = None
-        d = self._interpretar("Quiero cambiar textos del video: " + texto)
-        textos = d.get("textos") or {}
-        if not textos:
-            self.est = {"modo": "editar", "datos": {}, "actual": None, "esperando": "texto_nuevo"}
-            return self._r("No pude sacar qué texto cambiar. Dímelo así: «el título del inicio: ¡Compra ya!»")
-        return self._aplicar_edicion({}, {"textos": textos})
-
-    def _aplicar_edicion_desde_estado(self):
-        d = self.est["datos"]
-        self.est = None
-        ops = {}
-        if "fondo_modo" in d:
-            ops["fondo_modo"] = d["fondo_modo"]
-            if d.get("tema_fondo") is not None and "tema_fondo" in d:
-                ops["tema_fondo"] = d["tema_fondo"]
-            if d.get("ruta_fondo"):
-                ops["ruta_fondo"] = d["ruta_fondo"]
-        for k_src, k_dst in (("estilo_letra", "estilo_letra"), ("efecto_palabra", "efecto_palabra"),
-                             ("objeto3d", "objeto3d"), ("voz", "voz")):
-            if k_src in d:
-                ops[k_dst] = d[k_src]
-        if "stickers" in d:
-            ops["stickers"] = d.get("stickers_archivos") if d["stickers"] == "archivos" else d["stickers"]
-        if "imagenes" in d:
-            ops["imagenes"] = d.get("imagenes_archivos") if d["imagenes"] == "archivos" else d["imagenes"]
-            if d.get("cantidad_imagenes"):
-                ops["cantidad_imagenes"] = d["cantidad_imagenes"]
-        return self._aplicar_edicion(ops, {})
-
-    def _aplicar_edicion(self, ops, extra):
-        self.est = None
-        kw = {}
-        mapa = ("estilo_video", "fondo_modo", "tema_fondo", "ruta_fondo", "estilo_letra", "efecto_palabra",
-                "palabra_efecto", "objeto3d", "voz", "stickers", "cantidad_stickers", "sonidos",
-                "imagenes", "cantidad_imagenes", "imagenes_sin_fondo", "banner", "personaje")
-        for k in mapa:
-            if k in ops and ops[k] not in (None,):
-                kw[k] = ops[k]
-        if "stickers" in kw and kw["stickers"] == "tendencia" and \
-                not (os.getenv("GIPHY_API_KEY") or os.getenv("TENOR_API_KEY")):
-            return self._r("Para buscar stickers en tendencia necesito una clave gratis de Giphy en tu .env "
-                           "(developers.giphy.com → Create an App → API):\n\nGIPHY_API_KEY=tu_clave",
-                           [_opc("🗂️ Usar mi carpeta", "carpeta"), _opc("✏️ Seguir editando", "editar")])
-        kw.update(extra)
-        self._prog = set()
-        self._estado("Editando el mismo video…")
-        self._hablar(f"Hágale pues, {_t()}. Ya le estoy haciendo los cambios a ese mismo video.")
-        try:
-            resumen = VP.editar_video_promocional(progreso=self._estado, **kw)
-        except Exception as e:  # noqa: BLE001
-            return self._r(f"No pude editar el video: {e}",
-                           [_opc("✏️ Seguir editando", "editar"), _opc("🎬 Crear otro", "crear")])
-        self.ultimo = VP.ultimo_proyecto()
-        v = self.ultimo.get("version", 2)
-        return self._tras_video(f"Listo ✨ Edité el mismo video (versión {v}). "
-                                f"La anterior quedó guardada en la carpeta «versiones».", resumen)

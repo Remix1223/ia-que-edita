@@ -32,6 +32,25 @@ def duracion(ruta: str) -> float:
         return int(h) * 3600 + int(mi) * 60 + float(s)
 
 
+def tiene_video(ruta: str) -> bool:
+    """¿El archivo trae imagen? (YouTube a veces solo deja bajar el audio)."""
+    try:
+        r = subprocess.run([ffmpeg(), "-hide_banner", "-i", str(ruta)], capture_output=True, text=True,
+                           timeout=60, encoding="utf-8", errors="ignore")
+    except Exception:  # noqa: BLE001
+        return True                     # si no se puede comprobar, no se bloquea nada
+    lineas = (r.stderr or "").splitlines()
+    si = any("Video:" in l and "attached pic" not in l for l in lineas)
+    if not si:
+        try:
+            with open("clipping.log", "a", encoding="utf-8") as f:
+                f.write(f"[sin imagen] {ruta}\n" + "\n".join(l for l in lineas if "Stream" in l or "Input" in l)
+                        + "\n")
+        except OSError:
+            pass
+    return si
+
+
 def mmss(seg: float) -> str:
     seg = int(max(0, seg))
     h, r = divmod(seg, 3600)

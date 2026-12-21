@@ -4,12 +4,14 @@ Stickers y GIFs para los reels.
 Dos fuentes:
   1) TUS archivos (GIF, PNG, WEBP, JPG) -> carpeta `gifs/` junto a main.py (también lee la vieja
      `stickers/`), o los que elijas. A los GIF sin transparencia les quita el fondo (si es liso).
-  2) BÚSQUEDA EN TENDENCIA (internet): usa Giphy (o Tenor) y trae lo que está en tendencia AHORA.
-     Necesitas una clave gratis en tu .env:
+  2) BÚSQUEDA EN INTERNET: Giphy o KLIPY (Tenor lo cerró Google en junio de 2026).
+     Necesitas una clave gratis en tu .env (con una basta):
         GIPHY_API_KEY=...     (https://developers.giphy.com  -> Create an App -> API)
-        o
-        TENOR_API_KEY=...     (Google Cloud -> Tenor API)
+        KLIPY_API_KEY=...     (https://klipy.com -> developers / partner panel)
      Sin clave, la búsqueda avisa y el video sale con tus stickers locales (o sin stickers).
+  3) MEMES DE REACCIÓN «tipo así» (buscar_reaccion / reaccion_para): caras de meme cuadradas como las de los reels
+     de «audios cringe» (emoji coqueto, troll face, perro gritando, Bob Esponja riéndose…). Luna escoge la búsqueda
+     según lo que se dice y los trae sola: no tienes que bajarlos tú. Se guardan en caché (stickers_cache/), no en gifs/.
 
 Si un GIF no trae transparencia (fondo cuadrado), se muestra como "tarjeta" con
 esquinas redondeadas y borde dorado, para que se vea bien.
@@ -17,6 +19,7 @@ esquinas redondeadas y borde dorado, para que se vea bien.
 import hashlib
 import os
 import random
+import re
 from pathlib import Path
 
 import numpy as np
@@ -51,7 +54,11 @@ MIN_FRAMES = 8           # GIFs de 2-3 cuadros se ven "congelados": se descartan
 
 
 class SinClaveError(RuntimeError):
-    """No hay clave de Giphy/Tenor en el .env."""
+    """No hay clave de Giphy/KLIPY en el .env."""
+
+
+def hay_clave() -> bool:
+    return bool(os.getenv("GIPHY_API_KEY") or os.getenv("KLIPY_API_KEY"))
 
 
 # ----------------------------------------------------------------------------
@@ -267,72 +274,116 @@ def _descargar(url, destino):
     return str(destino)
 
 
-def _giphy(consulta, tendencia, cantidad, solo_stickers, clave, grande=False):
+def _forma_ok(w, h, cuadrado):
+    try:
+        w, h = float(w), float(h)
+    except (TypeError, ValueError):
+        return True
+    if not cuadrado or w <= 0 or h <= 0:
+        return True
+    return 0.7 <= w / h <= 1.45                      # los memes de reacción «tipo así» son casi cuadrados
+
+
+def _giphy(consulta, tendencia, cantidad, solo_stickers, clave, grande=False, cuadrado=False, quietos=False):
     tipo = "stickers" if solo_stickers else "gifs"
     if tendencia or not consulta:
         url = f"https://api.giphy.com/v1/{tipo}/trending"
         params = {"api_key": clave, "limit": max(10, cantidad * 3), "rating": "pg-13"}
     else:
         url = f"https://api.giphy.com/v1/{tipo}/search"
-        params = {"api_key": clave, "q": consulta, "limit": max(10, cantidad * 3),
+        params = {"api_key": clave, "q": consulta, "limit": max(15, cantidad * 5),
                   "rating": "pg-13", "lang": "es"}
     r = requests.get(url, params=params, timeout=25)
     r.raise_for_status()
     urls = []
     for d in r.json().get("data", []):
         imgs = d.get("images", {})
+        orig = imgs.get("original") or {}
+        if not _forma_ok(orig.get("width"), orig.get("height"), cuadrado):
+            continue
         try:                                    # descarta los de 2-3 cuadros (se ven congelados)
-            if int((imgs.get("original") or {}).get("frames") or 99) < MIN_FRAMES:
+            if not quietos and int(orig.get("frames") or 99) < MIN_FRAMES:
                 continue
         except (TypeError, ValueError):
             pass
         u = ((imgs.get("downsized_medium") if grande else None) or imgs.get("fixed_height")
-             or imgs.get("original") or {}).get("url")
+             or orig or {}).get("url")
         if u:
             urls.append(u)
     return urls
 
 
-def _tenor(consulta, tendencia, cantidad, solo_stickers, clave):
-    base = "https://tenor.googleapis.com/v2/"
-    params = {"key": clave, "client_key": "reels_colmado", "limit": max(10, cantidad * 3),
-              "media_filter": "gif,tinygif", "contentfilter": "medium", "locale": "es_DO"}
-    if solo_stickers:
-        params["searchfilter"] = "sticker"
+def _urls_klipy(item):
+    """Saca de un resultado de KLIPY la mejor URL (gif o webp, tamaño medio) y su ancho/alto."""
+    f = item.get("file") or item.get("files") or {}
+    for tam in ("md", "sm", "hd", "xs"):
+        t = f.get(tam) if isinstance(f, dict) else None
+        if not isinstance(t, dict):
+            continue
+        for fmt in ("gif", "webp", "png", "jpg"):
+            x = t.get(fmt)
+            if isinstance(x, dict) and x.get("url"):
+                return x["url"], x.get("width"), x.get("height")
+    for k in ("gif", "webp", "url"):                 # formatos más simples
+        x = item.get(k)
+        if isinstance(x, str) and x.startswith("http"):
+            return x, item.get("width"), item.get("height")
+    return None, None, None
+
+
+def _klipy(consulta, tendencia, cantidad, solo_stickers, clave, cuadrado=False):
+    tipo = "stickers" if solo_stickers else "gifs"
+    base = f"https://api.klipy.com/api/v1/{clave}/{tipo}/"
+    params = {"per_page": max(15, cantidad * 5), "customer_id": "luna-editor", "locale": "es",
+              "content_filter": "medium"}
     if tendencia or not consulta:
-        r = requests.get(base + "featured", params=params, timeout=25)
+        r = requests.get(base + "trending", params=params, timeout=25)
     else:
         params["q"] = consulta
         r = requests.get(base + "search", params=params, timeout=25)
     r.raise_for_status()
+    js = r.json()
+    datos = js.get("data", js)
+    lista = datos.get("data", []) if isinstance(datos, dict) else (datos if isinstance(datos, list) else [])
     urls = []
-    for d in r.json().get("results", []):
-        mf = d.get("media_formats", {})
-        u = (mf.get("gif") or mf.get("tinygif") or {}).get("url")
-        if u:
+    for d in lista:
+        if not isinstance(d, dict):
+            continue
+        u, w, h = _urls_klipy(d)
+        if u and _forma_ok(w, h, cuadrado):
             urls.append(u)
     return urls
 
 
-def buscar(consulta="", cantidad=4, tendencia=True, solo_stickers=True, grande=False):
-    """
-    Descarga `cantidad` stickers/GIFs y devuelve sus rutas locales.
-    tendencia=True  -> lo que está en tendencia ahora mismo (ignora la consulta).
-    tendencia=False -> resultados de búsqueda para `consulta`.
-    """
-    giphy, tenor = os.getenv("GIPHY_API_KEY"), os.getenv("TENOR_API_KEY")
-    if not giphy and not tenor:
+def _buscar_urls(consulta, tendencia, cantidad, solo_stickers, grande=False, cuadrado=False, quietos=False):
+    giphy, klipy = os.getenv("GIPHY_API_KEY"), os.getenv("KLIPY_API_KEY")
+    if not giphy and not klipy:
         raise SinClaveError(
-            "Para buscar stickers en tendencia necesito una clave gratis en tu archivo .env:\n"
-            "GIPHY_API_KEY=tu_clave   (se saca en developers.giphy.com → Create an App → API)")
-    if giphy:
-        urls = _giphy(consulta, tendencia, cantidad, solo_stickers, giphy, grande)
-    else:
-        urls = _tenor(consulta, tendencia, cantidad, solo_stickers, tenor)
-    random.shuffle(urls)
+            "Para buscar stickers y memes en internet necesito una clave gratis en tu archivo .env:\n"
+            "GIPHY_API_KEY=tu_clave   (developers.giphy.com → Create an App → API)\n"
+            "o KLIPY_API_KEY=tu_clave (klipy.com → developers)")
+    urls, error = [], None
+    for nombre in ("giphy", "klipy"):
+        try:
+            if nombre == "giphy" and giphy:
+                urls = _giphy(consulta, tendencia, cantidad, solo_stickers, giphy, grande, cuadrado, quietos)
+            elif nombre == "klipy" and klipy:
+                urls = _klipy(consulta, tendencia, cantidad, solo_stickers, klipy, cuadrado)
+        except Exception as e:  # noqa: BLE001   si una falla, prueba la otra
+            error = e
+            urls = []
+        if urls:
+            break
+    if not urls and error is not None:
+        raise error
+    return urls
+
+
+def _bajar_urls(urls, cantidad):
     rutas = []
     for u in urls:
-        ext = ".gif" if ".gif" in u.lower() else ".webp" if ".webp" in u.lower() else ".gif"
+        ul = u.lower().split("?")[0]
+        ext = next((e for e in (".gif", ".webp", ".png", ".jpg") if ul.endswith(e)), ".gif")
         nombre = hashlib.md5(u.encode()).hexdigest()[:12] + ext
         try:
             ruta = _descargar(u, CARPETA_CACHE / nombre)
@@ -342,6 +393,92 @@ def buscar(consulta="", cantidad=4, tendencia=True, solo_stickers=True, grande=F
             rutas.append(ruta)
         if len(rutas) >= cantidad:
             break
+    return rutas
+
+
+def buscar(consulta="", cantidad=4, tendencia=True, solo_stickers=True, grande=False):
+    """
+    Descarga `cantidad` stickers/GIFs y devuelve sus rutas locales.
+    tendencia=True  -> lo que está en tendencia ahora mismo (ignora la consulta).
+    tendencia=False -> resultados de búsqueda para `consulta`.
+    """
+    urls = _buscar_urls(consulta, tendencia, cantidad, solo_stickers, grande)
+    random.shuffle(urls)
+    return _bajar_urls(urls, cantidad)
+
+
+# ----------------------------------------------------------------------------
+# Memes de reacción «tipo así» (caras de meme cuadradas, como los reels de audios cringe)
+# ----------------------------------------------------------------------------
+
+# palabra que se dice (raíz, sin tildes) -> búsquedas en inglés que traen memes de ese estilo
+REACCIONES = [
+    (("jaja", "jeje", "risa", "rei", "gracioso", "chiste", "comico"), ["laughing meme face", "spongebob laughing", "crying laughing meme"]),
+    (("cringe", "verguenza", "pena", "incomodo", "raro"), ["cringe face meme", "awkward meme face", "cursed emoji"]),
+    (("wtf", "enserio", "neta", "perdon", "confund"), ["confused meme face", "what meme", "huh cat meme"]),
+    (("wow", "increible", "brutal", "impresion", "asombr"), ["shocked face meme", "surprised pikachu", "shocked dog meme"]),
+    (("miedo", "susto", "terror", "asust", "horror"), ["scared meme face", "cursed image meme", "horror meme face"]),
+    (("enoj", "rabia", "molest", "odio", "furia", "ira"), ["angry meme face", "rage face meme", "screaming dog meme"]),
+    (("triste", "llor", "dolor", "sad"), ["crying meme face", "sad cat meme", "sad hamster meme"]),
+    (("amor", "coquet", "linda", "lindo", "bell", "guap", "hermos", "beso", "rosa"), ["flirty emoji meme", "smirk meme face", "rizz meme"]),
+    (("rico", "rica", "ricas", "ricos", "delicios", "comida", "hambre", "galleta", "postre", "sabor", "dulce", "pastel"), ["yummy meme face", "hungry meme", "licking lips meme"]),
+    (("dinero", "plata", "pesos", "caro", "barato", "pagar"), ["money meme face", "rich meme", "stonks meme"]),
+    (("loco", "locura", "demente"), ["crazy face meme", "insane meme face", "troll face"]),
+    (("asco", "feo", "guacala", "puaj"), ["disgusted meme face", "eww meme", "gagging meme"]),
+    (("pensando", "pensar", "idea", "quizas"), ["thinking meme face", "hmm meme", "galaxy brain meme"]),
+    (("fuerte", "epico", "poder", "duro", "facil"), ["chad meme face", "sigma meme", "gigachad"]),
+    (("jamas", "nel", "nop", "nope"), ["nope meme", "no no meme face", "disappointed meme face"]),
+    (("claro", "obvio", "exacto", "obviamente"), ["yes meme face", "nodding meme", "thumbs up meme"]),
+    (("dorm", "cansad", "sueno", "flojera"), ["tired meme face", "sleepy meme", "exhausted meme"]),
+    (("baila", "fiesta", "musica", "cancion", "perreo"), ["dancing meme", "vibing cat", "party meme"]),
+    (("perro", "perrit", "firulais"), ["funny dog meme", "dog side eye meme"]),
+    (("gato", "michi", "gatit"), ["cat meme face", "smirking cat meme"]),
+    (("mama", "papa", "familia", "abuela"), ["mom meme face", "family meme reaction"]),
+    (("trabajo", "jefe", "escuela", "tarea", "examen"), ["stressed meme face", "this is fine meme"]),
+]
+GENERICAS = ["reaction meme face", "troll face meme", "cursed emoji", "side eye meme", "smirk meme",
+             "anime reaction meme", "spongebob meme face", "cartoon reaction meme", "cursed cat meme",
+             "dog reaction meme", "blank stare meme", "manga face reaction"]
+
+
+def _sin_tilde(t):
+    import unicodedata
+    return "".join(c for c in unicodedata.normalize("NFD", str(t).lower()) if unicodedata.category(c) != "Mn")
+
+
+def reaccion_para(palabra):
+    """La búsqueda de meme de reacción que pega con esa palabra (o None si no pega con ninguna)."""
+    w = re.sub(r"[^a-zñ]", "", _sin_tilde(palabra))
+    if len(w) < 2:
+        return None
+    for raices, consultas in REACCIONES:
+        for r in raices:
+            if (len(r) <= 3 and w == r) or (len(r) > 3 and w.startswith(r)):
+                return random.choice(consultas)
+    return None
+
+
+_CACHE_REACCION = {}
+
+
+def buscar_reaccion(consulta=None, cantidad=1, animados=True):
+    """
+    Memes de reacción «tipo así» (cuadrados, cara de meme). Los busca y los baja solo. -> [rutas en caché]
+    consulta=None -> uno al azar de los genéricos (troll face, cursed emoji, side eye…).
+    """
+    q = (consulta or random.choice(GENERICAS)).strip()
+    if "meme" not in q and "face" not in q:
+        q += " meme"
+    clave = (q, cantidad)
+    if clave in _CACHE_REACCION and all(os.path.exists(r) for r in _CACHE_REACCION[clave]):
+        return list(_CACHE_REACCION[clave])
+    urls = _buscar_urls(q, False, cantidad, solo_stickers=False, cuadrado=True, quietos=not animados)
+    if not urls:                                      # sin cuadrados: acepta cualquiera
+        urls = _buscar_urls(q, False, cantidad, solo_stickers=False, quietos=True)
+    urls = urls[: max(6, cantidad * 3)]
+    random.shuffle(urls)
+    rutas = _bajar_urls(urls, cantidad)
+    _CACHE_REACCION[clave] = rutas
     return rutas
 
 

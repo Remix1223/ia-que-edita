@@ -6,7 +6,7 @@ Fuentes y estilos de letra de los reels.
 - Si no se puede descargar, usa una fuente del sistema para que NUNCA se rompa el video.
 
 Estilos disponibles (ver ESTILOS):
-  normal, elegante, futurista (sci-fi geométrica), gamer, comic, manuscrita, variado
+  normal, elegante, neon, gamer, pelicula, manuscrita, variado
 "El estilo "variado" usa una fuente distinta en cada texto.
 """
 import os
@@ -20,26 +20,33 @@ BASE = "https://raw.githubusercontent.com/google/fonts/main/"
 
 # clave: (carpeta en el repo, archivo remoto, archivo local, peso si es variable)
 CATALOGO = {
+    # --- gruesas / bloque ---
     "anton":      ("ofl/anton", "Anton-Regular.ttf", "Anton-Regular.ttf", None),
     "bebas":      ("ofl/bebasneue", "BebasNeue-Regular.ttf", "BebasNeue-Regular.ttf", None),
-    "bangers":    ("ofl/bangers", "Bangers-Regular.ttf", "Bangers-Regular.ttf", None),
-    "audiowide":  ("ofl/audiowide", "Audiowide-Regular.ttf", "Audiowide-Regular.ttf", None),
-    "zendots":    ("ofl/zendots", "ZenDots-Regular.ttf", "ZenDots-Regular.ttf", None),
-    "michroma":   ("ofl/michroma", "Michroma-Regular.ttf", "Michroma-Regular.ttf", None),
-    "russo":      ("ofl/russoone", "RussoOne-Regular.ttf", "RussoOne-Regular.ttf", None),
     "blackops":   ("ofl/blackopsone", "BlackOpsOne-Regular.ttf", "BlackOpsOne-Regular.ttf", None),
-    "bungee":     ("ofl/bungee", "Bungee-Regular.ttf", "Bungee-Regular.ttf", None),
-    "righteous":  ("ofl/righteous", "Righteous-Regular.ttf", "Righteous-Regular.ttf", None),
-    "marker":     ("apache/permanentmarker", "PermanentMarker-Regular.ttf",
-                   "PermanentMarker-Regular.ttf", None),
+    "luckiest":   ("apache/luckiestguy", "LuckiestGuy-Regular.ttf", "LuckiestGuy-Regular.ttf", None),
+    "pathway":    ("ofl/pathwaygothicone", "PathwayGothicOne-Regular.ttf", "PathwayGothicOne-Regular.ttf", None),
+    "oswald":     ("ofl/oswald", "Oswald%5Bwght%5D.ttf", "Oswald-Variable.ttf", 300),
+    # --- neón ---
+    "tiltneon":   ("ofl/tiltneon", "TiltNeon%5BXROT,YROT%5D.ttf", "TiltNeon-Variable.ttf", None),
+    "neonderthaw": ("ofl/neonderthaw", "Neonderthaw-Regular.ttf", "Neonderthaw-Regular.ttf", None),
+    # --- serifa / elegantes ---
+    "cormorant":  ("ofl/cormorantgaramond", "CormorantGaramond-Italic%5Bwght%5D.ttf",
+                   "CormorantGaramond-Italic-Variable.ttf", 600),
+    "playfair":   ("ofl/playfairdisplay", "PlayfairDisplay-Italic%5Bwght%5D.ttf",
+                   "PlayfairDisplay-Italic-Variable.ttf", 700),
     "abril":      ("ofl/abrilfatface", "AbrilFatface-Regular.ttf", "AbrilFatface-Regular.ttf", None),
     "dmserif":    ("ofl/dmserifdisplay", "DMSerifDisplay-Regular.ttf",
                    "DMSerifDisplay-Regular.ttf", None),
     "marcellus":  ("ofl/marcellus", "Marcellus-Regular.ttf", "Marcellus-Regular.ttf", None),
-    "rajdhani":   ("ofl/rajdhani", "Rajdhani-Bold.ttf", "Rajdhani-Bold.ttf", None),
-    "orbitron":   ("ofl/orbitron", "Orbitron%5Bwght%5D.ttf", "Orbitron-Variable.ttf", 900),
     "cinzel":     ("ofl/cinzel", "Cinzel%5Bwght%5D.ttf", "Cinzel-Variable.ttf", 800),
-    # estilo "motion" (reels de explicación): tipografía geométrica limpia
+    # --- cursivas ---
+    "lobster":    ("ofl/lobster", "Lobster-Regular.ttf", "Lobster-Regular.ttf", None),
+    "pacifico":   ("ofl/pacifico", "Pacifico-Regular.ttf", "Pacifico-Regular.ttf", None),
+    # --- otras ---
+    "courier":    ("ofl/courierprime", "CourierPrime-Bold.ttf", "CourierPrime-Bold.ttf", None),
+    "nunito":     ("ofl/nunito", "Nunito%5Bwght%5D.ttf", "Nunito-Variable.ttf", 800),
+    # estilo "motion" (reels de explicación) y textos de la app: tipografía geométrica limpia
     "archivoblack": ("ofl/archivoblack", "ArchivoBlack-Regular.ttf", "ArchivoBlack-Regular.ttf", None),
     "poppins_xb": ("ofl/poppins", "Poppins-ExtraBold.ttf", "Poppins-ExtraBold.ttf", None),
     "poppins_b":  ("ofl/poppins", "Poppins-Bold.ttf", "Poppins-Bold.ttf", None),
@@ -49,24 +56,26 @@ CATALOGO = {
 
 # rol -> clave de fuente.  titulo = textos grandes, cuerpo = textos chicos, acento = palabra destacada
 ESTILOS = {
-    "normal":     dict(titulo="anton", cuerpo="anton", acento="anton"),
-    "elegante":   dict(titulo="cinzel", cuerpo="marcellus", acento="abril"),
-    "futurista":  dict(titulo="orbitron", cuerpo="rajdhani", acento="zendots"),
-    "gamer":      dict(titulo="blackops", cuerpo="russo", acento="bungee"),
-    "comic":      dict(titulo="bangers", cuerpo="righteous", acento="bangers"),
-    "manuscrita": dict(titulo="marker", cuerpo="righteous", acento="marker"),
+    "normal":     dict(titulo="anton", cuerpo="oswald", acento="anton"),
+    "elegante":   dict(titulo="cormorant", cuerpo="playfair", acento="cinzel"),
+    "neon":       dict(titulo="tiltneon", cuerpo="oswald", acento="neonderthaw"),
+    "gamer":      dict(titulo="blackops", cuerpo="pathway", acento="anton"),
+    "pelicula":   dict(titulo="luckiest", cuerpo="cormorant", acento="dmserif"),
+    "manuscrita": dict(titulo="lobster", cuerpo="cormorant", acento="pacifico"),
 }
-POOL_TITULOS = ["anton", "bangers", "orbitron", "cinzel", "audiowide", "blackops", "bungee",
-                "righteous", "marker", "zendots", "abril", "russo", "michroma", "bebas"]
-POOL_CUERPO = ["rajdhani", "righteous", "russo", "marcellus"]
+# los estilos que se quitaron se cambian por el más parecido (para que nada se rompa)
+_ANTIGUOS = {"futurista": "neon", "comic": "pelicula"}
+POOL_TITULOS = ["anton", "bebas", "cinzel", "blackops", "abril", "dmserif", "tiltneon", "neonderthaw",
+                "cormorant", "playfair", "lobster", "luckiest", "pathway", "courier"]
+POOL_CUERPO = ["oswald", "nunito", "marcellus", "cormorant"]
 
 DESCRIPCION_ESTILOS = {
     "normal": "Letra gruesa y limpia (estilo clásico de reels).",
     "elegante": "Serif elegante, tipo lujo.",
-    "futurista": "Futurista / sci-fi geométrica.",
+    "neon": "Letreros de neón que brillan.",
     "gamer": "Estilo gamer / militar.",
-    "comic": "Estilo cómic.",
-    "manuscrita": "Trazo de marcador a mano.",
+    "pelicula": "Bloque grueso + serifa cursiva, como los edits de películas.",
+    "manuscrita": "Cursiva elegante, como escrita a mano.",
     "variado": "Una letra distinta en cada texto (mucha variedad).",
 }
 
@@ -84,6 +93,7 @@ _cache_fuentes = {}
 
 def usar_estilo(nombre: str, semilla: int = 0):
     """Fija el estilo de letra para los próximos textos."""
+    nombre = _ANTIGUOS.get(nombre, nombre)
     nombre = nombre if (nombre in ESTILOS or nombre == "variado") else "normal"
     _estado["estilo"], _estado["semilla"] = nombre, semilla
     return nombre
@@ -156,8 +166,22 @@ def cargar(size: int, rol: str = "titulo", texto: str = ""):
     return _cargar_clave(clave_fuente(rol, texto), size)
 
 
+def limpiar_viejas():
+    """Borra de tools/fuentes las fuentes que ya no se usan (las infantiles que se quitaron)."""
+    usadas = {v[2] for v in CATALOGO.values()}
+    remotion = CARPETA.parent.parent / "remotion" / "public" / "fuentes"
+    for f in [x for c in (CARPETA, remotion) for x in list(c.glob("*.ttf")) + list(c.glob("*.otf"))]:
+        if f.name not in usadas:
+            try:
+                f.unlink()
+                print("borrada:", f.name)
+            except OSError:
+                pass
+
+
 def descargar_todas():
-    """Descarga todas las fuentes de una vez: python -m tools.fuentes"""
+    """Descarga todas las fuentes de una vez y borra las viejas: python -m tools.fuentes"""
+    limpiar_viejas()
     for clave in CATALOGO:
         print(f"{clave:12}", "OK" if _ruta(clave) else "NO SE PUDO DESCARGAR")
 

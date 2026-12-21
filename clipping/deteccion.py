@@ -96,17 +96,20 @@ def senal_audio(audio: np.ndarray, n: int) -> np.ndarray:
     return _norm(0.6 * salto + 0.4 * energia, n)
 
 
-def senal_movimiento(ruta, n) -> np.ndarray:
-    """Cuánto cambia la imagen: ffmpeg entrega 2 cuadros/seg en miniatura gris (rápido incluso en 1 hora)."""
+def senal_movimiento(ruta, n, progreso=None, limite=90.0) -> np.ndarray:
+    """Cuánto cambia la imagen. Para ir rápido en cualquier PC solo se decodifican los cuadros clave
+    (-skip_frame nokey), en miniatura gris. Si aun así tarda más de `limite` segundos, se usa lo que haya."""
+    import time
     W, H = 160, 90
     try:
-        p = subprocess.Popen([ffmpeg(), "-v", "error", "-threads", "0", "-i", str(ruta), "-an", "-vf",
-                              f"fps=2,scale={W}:{H},format=gray", "-f", "rawvideo", "-"],
+        p = subprocess.Popen([ffmpeg(), "-v", "error", "-threads", "0", "-skip_frame", "nokey", "-i", str(ruta),
+                              "-an", "-sn", "-vf", f"fps=2,scale={W}:{H},format=gray", "-f", "rawvideo", "-"],
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     except Exception:  # noqa: BLE001
         return np.zeros(n, np.float32)
-    vals, cuenta, prev, i = np.zeros(n, np.float32), np.zeros(n, np.float32), None, 0
+    vals, prev, i = np.zeros(n, np.float32), None, 0
     tam = W * H
+    t0 = ultimo = time.time()
     while True:
         buf = p.stdout.read(tam)
         if len(buf) < tam:
@@ -114,11 +117,23 @@ def senal_movimiento(ruta, n) -> np.ndarray:
         g = np.frombuffer(buf, np.uint8).astype(np.float32)
         if prev is not None:
             s = min(n - 1, i // 2)
-            vals[s] += float(np.abs(g - prev).mean())
-            cuenta[s] += 1
+            vals[s] = max(vals[s], float(np.abs(g - prev).mean()))
         prev, i = g, i + 1
+        ahora = time.time()
+        if progreso and ahora - ultimo > 3:
+            ultimo = ahora
+            progreso(f"Analizando el movimiento… {i // 2 // 60}:{i // 2 % 60:02d} de {n // 60}:{n % 60:02d}")
+        if ahora - t0 > limite:                     # PC lenta: se sigue con lo que hay (audio y voz pesan más)
+            break
+    try:
+        p.kill()
+    except Exception:  # noqa: BLE001
+        pass
     p.wait()
-    return _norm(vals / np.maximum(cuenta, 1), n)
+    # Solo hay cuadros clave cada pocos segundos: se reparte el cambio a los segundos vecinos.
+    if n > 4:
+        vals = np.maximum.reduce([np.roll(vals, k) for k in (-2, -1, 0, 1, 2)])
+    return _norm(vals, n)
 
 
 def senal_chat(mensajes, n) -> np.ndarray:
@@ -221,7 +236,7 @@ def analizar(ruta, mensajes=None, palabras=None, n_clips=None, dur_min=15, dur_m
     av("Analizando el audio…")
     s_audio = senal_audio(decodificar_audio(ruta), n)
     av("Analizando el movimiento…")
-    s_mov = senal_movimiento(ruta, n)
+    s_mov = senal_movimiento(ruta, n, progreso)
     senales = {"audio": s_audio, "movimiento": s_mov,
                "chat": senal_chat(mensajes, n), "palabras": senal_palabras(palabras, n)}
     av("Buscando los mejores momentos…")

@@ -59,8 +59,8 @@ def secciones() -> dict:
     out = {}
     for m in re.finditer(r"^### (.+?)\n(.*?)(?=^### |^-{5,}|^## |\Z)", texto, re.M | re.S):
         titulo, cuerpo = m.group(1).strip(), m.group(2).strip()
-        clave = "ESTILO A" if titulo.startswith("ESTILO A") else "ESTILO B" if titulo.startswith("ESTILO B") else \
-            titulo.split(" (")[0].split(" /")[0]
+        m_est = re.match(r"ESTILO ([A-Z])\b", titulo)
+        clave = f"ESTILO {m_est.group(1)}" if m_est else titulo.split(" (")[0].split(" /")[0]
         out[clave] = f"### {titulo}\n{cuerpo}"
     return out
 
@@ -78,6 +78,12 @@ def elegir(tipo=None, juego=None, ambiente=None, pedido="") -> list:
         partes.append("Regla general para gameplay")
     if tipo in ("charla", "vlog", "podcast", "tutorial", "educativo", "stream"):
         partes.append("Persona hablando a cámara")
+    nuevos = [("ESTILO C", ("estilo c", "motion youtuber", "motion graphics")),
+              ("ESTILO D", ("estilo d", "viaje cinemat", "viaje")),
+              ("ESTILO E", ("estilo e", "vlog con sfx", "vlog"))]
+    for clave, palabras in nuevos:                  # estilos C, D, E: mandan solos (no se mezclan con A/B)
+        if any(k in x for k in palabras):
+            return [clave] + [q for q in partes if q != "Persona hablando a cámara"][:1]
     quiere_a = any(k in x for k in ("triste", "frases", "cinemat", "diálogo", "dialogo", "motiva", "lento",
                                     "tranqui", "emocional")) or tipo in ("pelicula", "serie")
     quiere_b = any(k in x for k in ("épico", "epico", "amv", "pelea", "golpe", "hype", "drop", "phonk", "energ")) \

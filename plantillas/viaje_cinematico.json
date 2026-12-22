@@ -1,0 +1,130 @@
+{
+ "nombre": "Viaje cinematográfico",
+ "estilo": "D",
+ "cuando": "clips de viaje, ciudad, paisajes, paseos",
+ "medido": {
+  "referencia": "miida-miida-etc-instagram-reel.mp4",
+  "duracion": 16.6,
+  "fps": 25.0,
+  "recorte_vista_previa": [
+   30,
+   250,
+   660,
+   370
+  ],
+  "cortes": {
+   "total": 22,
+   "por_segundo": 1.33,
+   "tiempos": [
+    0.36,
+    0.48,
+    1.0,
+    1.12,
+    1.32,
+    3.36,
+    3.44,
+    4.56,
+    5.24,
+    5.44,
+    6.24,
+    6.72,
+    7.52,
+    7.6,
+    7.96,
+    8.52,
+    10.0,
+    10.08,
+    13.08,
+    13.16,
+    13.32,
+    15.16
+   ]
+  },
+  "tomas": {
+   "media": 0.722,
+   "mediana": 0.48,
+   "p10": 0.08,
+   "p90": 1.768,
+   "max": 3.0
+  },
+  "flashes": [
+   3.36,
+   6.24,
+   6.72,
+   10.0,
+   13.32
+  ],
+  "negro_seg": 0.28,
+  "color": {
+   "brillo": 95.5,
+   "saturacion": 99.4,
+   "calido": 16.8
+  },
+  "movimiento": 0.0359,
+  "texto": {
+   "fraccion_con_texto": 0.21
+  },
+  "sfx": {
+   "total": 25,
+   "por_segundo": 1.51,
+   "en_corte": 13,
+   "fraccion_cortes_con_sfx": 0.59,
+   "tiempos": [
+    3.296,
+    3.968,
+    4.16,
+    4.576,
+    5.2,
+    5.408,
+    6.224,
+    6.368,
+    6.64,
+    7.264,
+    7.472,
+    7.888,
+    8.512,
+    8.72,
+    9.952,
+    10.576,
+    10.784,
+    11.2,
+    11.824,
+    12.032,
+    13.264,
+    13.888,
+    14.08,
+    14.512,
+    15.136
+   ]
+  }
+ },
+ "observado": [
+  "Apertura (0-3,3 s): fondo negro y 7 paneles verticales que entran uno a uno de izquierda a derecha (~0,45 s cada uno), cada panel es un clip distinto.",
+  "A los 3,3 s flash blanco y se abre a pantalla completa con el título «Moments» serif dorado + «CINEMATIC» pequeño y una línea de texto chiquita debajo.",
+  "Luego clips cortos (mediana 0,5 s, p90 1,8 s) al beat, color cálido (R-B +17), atardeceres.",
+  "Flashes blancos en los cambios fuertes (5 en 16 s).",
+  "Más de la mitad de los cortes llevan un golpe de sonido."
+ ],
+ "reglas": {
+  "apertura": {
+   "paneles": 7,
+   "cada": 0.45,
+   "fondo": "negro",
+   "flash": true
+  },
+  "titulo": {
+   "fuente": "playfair",
+   "color": "dorado",
+   "sub": "CINEMATIC"
+  },
+  "toma_seg": [
+   0.4,
+   1.8
+  ],
+  "al_beat": true,
+  "color": "calido",
+  "rampas_velocidad": true,
+  "flash_en_cambios": true,
+  "final": "titulo"
+ }
+}

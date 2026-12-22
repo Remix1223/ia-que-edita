@@ -23,7 +23,7 @@ NEON = {"amarillo": (255, 214, 30), "naranja": (255, 120, 10), "rojo": (255, 30,
         "rosa": (255, 60, 200), "azul": (40, 140, 255), "verde": (40, 255, 120), "morado": (170, 60, 255),
         "dorado": (255, 190, 60)}
 TAM = {"chico": 0.045, "mediano": 0.075, "grande": 0.11, "gigante": 0.16}
-VERSION = 7          # súbelo si cambia el dibujo (invalida la caché de cuadros)
+VERSION = 8          # súbelo si cambia el dibujo (invalida la caché de cuadros)
 # palabras clave: la fuente cambia con la emoción (sección 3, estilo A del prompt)
 FUENTE_EMOCION = {"fuerte": "anton", "solemne": "cinzel", "poetica": "pacifico"}
 COLOR_EMOCION = {"fuerte": "rojo", "solemne": "amarillo", "poetica": "rojo"}
@@ -262,6 +262,64 @@ def _cuadros_glitch(t, W, fps):
     return cs
 
 
+# ----------------------------------------------------------------------------- glitch de color (estilo E)
+def limpio(texto, W, tamano="gigante", color="blanco", fuente="anton"):
+    """Letras lisas, sin borde (como el texto detrás de la persona en los vlogs), con una sombra muy suave."""
+    size = tam_px(texto, W, tamano, fuente)
+    margen = int(size * 0.2)
+    letras = _mascara(texto, W, size, fuente, trazo=0, margen=margen)
+    img = Image.new("RGBA", letras.size, (0, 0, 0, 0))
+    img.alpha_composite(_colorear(letras.filter(ImageFilter.GaussianBlur(size * 0.06)), (0, 0, 0), 0.35))
+    img.alpha_composite(_colorear(letras, COLORES.get(color, (255, 255, 255)), 1.0))
+    return img
+
+
+def _cuadros_glitch_color(t, W, fps):
+    """Entra letra por letra con la señal fallando (copias roja y cian corridas que tiemblan) ~0,5 s, se asienta
+    y cada ~0,9 s vuelve a fallar 2 cuadros. Cuadro a cuadro (dur = 1/fps): así se le puede quitar la persona."""
+    texto = str(t["texto"])
+    color, fuente, tam = t.get("color") or "blanco", t.get("fuente") or "anton", t.get("tamano", "gigante")
+    tope = W * 0.92
+    entero = limpio(texto, W, tam, color, fuente)
+    f = min(1.0, tope / entero.size[0])
+    entero = _escalada(entero, f) if f < 1 else entero
+    paso = 1.0 / fps
+    n = max(1, int(round(float(t["dur"]) * fps)))
+    entrada = min(n, max(3, int(0.5 * fps)))
+    letras = [i for i, ch in enumerate(texto) if not ch.isspace()]
+    dx0 = max(4, W // 90)
+    rng = np.random.default_rng(abs(hash(texto)) % (2 ** 32))
+    cache_parcial = {}
+    cs = []
+    for k in range(n):
+        if k < entrada and len(letras) > 1:            # letra por letra (las que faltan, transparentes)
+            visibles = letras[min(len(letras) - 1, int(len(letras) * (k + 1) / entrada))]
+            parcial = texto[:visibles + 1] + "".join(" " if ch.isspace() else "\u2007" for ch in texto[visibles + 1:])
+            if parcial not in cache_parcial:
+                # se dibuja el texto entero y se borra lo que aún no entra (así no se mueven las letras)
+                img = entero.copy()
+                corte = int(entero.size[0] * (visibles + 1) / len(texto))
+                a = np.asarray(img.getchannel("A")).copy()
+                a[:, corte:] = 0
+                img.putalpha(Image.fromarray(a))
+                cache_parcial[parcial] = img
+            img = cache_parcial[parcial]
+        else:
+            img = entero
+        fallo = k < entrada + 2 or (k - entrada) % max(1, int(0.9 * fps)) in (0, 1)
+        if fallo:
+            dx = int(dx0 * (1.6 if k < entrada else 1.0) * (0.5 + rng.random()))
+            img = _separar_color(img, dx if rng.random() < 0.5 else -dx)
+            if rng.random() < 0.35:                      # una franja horizontal corrida
+                a = np.asarray(img).copy()
+                y0 = int(rng.random() * a.shape[0] * 0.8)
+                h = max(2, a.shape[0] // 9)
+                a[y0:y0 + h] = np.roll(a[y0:y0 + h], int(dx * 2 * (rng.random() - 0.5) * 3), axis=1)
+                img = Image.fromarray(a)
+        cs.append((img, paso))
+    return cs
+
+
 # ----------------------------------------------------------------------------- letra palabra por palabra
 # Alterna fuente y color según la palabra (estilo B del prompt): neón amarillo, bloque naranja, serif cursiva blanca
 # con brillo, bloque rojo.
@@ -362,12 +420,15 @@ def _vibrar(img, k):
 
 # ----------------------------------------------------------------------------- secuencia para ffmpeg
 def animado(t) -> bool:
-    return t.get("estilo") in ("neon", "clave") or t.get("animacion") in ("neon", "parpadeo", "pop", "glitch_fuentes")
+    return t.get("estilo") in ("neon", "clave") or t.get("animacion") in ("neon", "parpadeo", "pop", "glitch_fuentes",
+                                                                       "glitch_color")
 
 
 def cuadros(t, W, fps):
     if t.get("animacion") == "glitch_fuentes":
         return _cuadros_glitch(t, W, fps)
+    if t.get("animacion") == "glitch_color":
+        return _cuadros_glitch_color(t, W, fps)
     if t.get("estilo") == "neon" or t.get("animacion") == "neon":
         return _cuadros_neon(t, W, fps)
     if t.get("estilo") == "clave" or t.get("animacion") in ("pop", "parpadeo"):

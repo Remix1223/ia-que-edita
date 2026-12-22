@@ -37,7 +37,7 @@ FORMATOS = {"vertical": (1080, 1920), "horizontal": (1920, 1080), "cuadrado": (1
 RELLENOS = ("desenfoque", "recorte", "negro", "seguir")   # seguir = recorte que sigue cara/acción
 POSICIONES = ("arriba", "centro", "abajo")
 TAMANOS = ("chico", "mediano", "grande", "gigante")
-ANIMACIONES_TEXTO = ("fundido", "ninguna", "neon", "parpadeo", "pop", "glitch_fuentes")
+ANIMACIONES_TEXTO = ("fundido", "ninguna", "neon", "parpadeo", "pop", "glitch_fuentes", "glitch_color")
 ESTILOS_TEXTO = ("normal", "neon", "clave")
 EMOCIONES = ("fuerte", "solemne", "poetica")
 # golpes visuales (dibujados por el motor) + filtros de color de editor_libre.FILTROS
@@ -126,7 +126,7 @@ class Proyecto:
         datos = {"version": VERSION, "nombre": nombre or slug, "creado": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "formato": formato, "relleno": relleno, "fps": int(fps), "medios": {},
                  "pistas": {"video": [], "texto": [], "musica": [], "efectos": [], "stickers": [],
-                            "subtitulos": []},
+                            "subtitulos": [], "sfx": []},
                  "estilo_subtitulos": {}}
         p = cls(datos, carpeta)
         p.guardar()
@@ -142,7 +142,7 @@ class Proyecto:
         if not r.is_file():
             raise ErrorEdicion(f"no existe el proyecto «{ruta_o_nombre}»")
         datos = json.loads(r.read_text(encoding="utf-8"))
-        for k in ("video", "texto", "musica", "efectos", "stickers", "subtitulos"):
+        for k in ("video", "texto", "musica", "efectos", "stickers", "subtitulos", "sfx"):
             datos.setdefault("pistas", {}).setdefault(k, [])
         return cls(datos, r.parent)
 
@@ -260,6 +260,7 @@ class Proyecto:
                           f"del {c['desde']:.1f} al {c['hasta']:.1f}s" + (f" ({', '.join(extra)})" if extra else ""))
         for t in self.pistas["texto"]:
             lineas.append(f"  texto {t['id']}: «{t['texto']}» {t['en']:.1f}-{t['en'] + t['dur']:.1f}s {t['posicion']}"
+                          + (" · DETRÁS de la persona" if t.get("detras") else "")
                           + (f" · tamaño {t['tamano']} · color {t['color']} · fuente {t['fuente']}" if detalle else ""))
         for m in self.pistas["musica"]:
             lineas.append(f"  música {m['id']}: «{Path(m['ruta']).name}» {m['en']:.1f}-{m['en'] + m['dur']:.1f}s "
@@ -429,7 +430,7 @@ class Proyecto:
             # lo que viene después se corre lo que de verdad se acortó el video (si se perdió una
             # transición, el video se acorta un poco menos que b - a)
             corrido = total - self.duracion()
-            for pista in ("texto", "efectos", "stickers", "subtitulos"):
+            for pista in ("texto", "efectos", "stickers", "subtitulos", "sfx"):
                 quedan = []
                 for it in self.pistas[pista]:
                     i0, i1 = it["en"], it["en"] + it["dur"]
@@ -494,7 +495,7 @@ class Proyecto:
                 [c for c in despues if self.largo_clip(c) >= 0.1]
             corrido = self.duracion() - total                # si se perdió alguna transición
             if abs(corrido) > 0.005:
-                for pista in ("texto", "efectos", "stickers", "subtitulos", "musica"):
+                for pista in ("texto", "efectos", "stickers", "subtitulos", "musica", "sfx"):
                     for it in self.pistas[pista]:
                         if it["en"] >= b - 1e-6:
                             it["en"] = round(it["en"] + corrido, 3)
@@ -545,13 +546,15 @@ class Proyecto:
             raise ErrorEdicion(f"estilo «{t['estilo']}» no existe; usa: {', '.join(ESTILOS_TEXTO)}")
 
     def agregar_texto(self, texto, en=0.0, dur=2.5, posicion="centro", tamano="grande", color="blanco",
-                      fuente="anton", animacion="fundido", estilo="normal", emocion=None) -> str:
+                      fuente="anton", animacion="fundido", estilo="normal", emocion=None, detras=False) -> str:
         def f():
             a, d = self._tramo(en, dur, "texto")
             t = {"id": _id("t"), "texto": str(texto).strip(), "en": round(a, 3), "dur": round(d, 3),
                  "posicion": posicion, "tamano": tamano, "color": color, "fuente": fuente,
                  "animacion": animacion if animacion in ANIMACIONES_TEXTO else "fundido",
                  "estilo": estilo if estilo in ESTILOS_TEXTO else "normal"}
+            if detras:
+                t["detras"] = True                          # entre el fondo y la persona (recorte por cuadro)
             if t["estilo"] == "neon" and t["animacion"] == "fundido":
                 t["animacion"] = "neon"                     # el neón entra parpadeando, como uno de verdad
             if t["estilo"] == "clave":
@@ -622,6 +625,23 @@ class Proyecto:
             return ids
         return self._cambiar(desc, f)
 
+    def poner_sfx(self, eventos, reemplazar=True) -> int:
+        """eventos [{"nombre", "en", "volumen"}]: efectos de sonido (whoosh, click…). reemplazar quita los de antes."""
+        from tools import sfx as SFX
+
+        def f():
+            total = self.duracion()
+            lista = [] if reemplazar else list(self.pistas.get("sfx") or [])
+            for e in eventos:
+                if e["nombre"] not in SFX.NOMBRES or not 0 <= float(e["en"]) < total:
+                    continue
+                lista.append({"id": _id("x"), "nombre": e["nombre"], "en": round(float(e["en"]), 3),
+                              "dur": round(min(SFX.duracion(e["nombre"]), total - float(e["en"])), 3),
+                              "volumen": round(float(e.get("volumen", 1.0)), 2), "por": e.get("por", "")})
+            self.pistas["sfx"] = sorted(lista, key=lambda x: x["en"])
+            return len(self.pistas["sfx"])
+        return self._cambiar(f"{len(eventos)} efectos de sonido", f)
+
     def agregar_sticker(self, ruta, en=0.0, dur=2.0, x=0.8, y=0.2, escala=0.3) -> str:
         """x, y = centro del sticker en fracción del cuadro (0-1). escala = ancho relativo al video."""
         if Path(ruta).suffix.lower() not in EXT_IMAGEN:
@@ -667,7 +687,7 @@ class Proyecto:
             if not ids:
                 raise ErrorEdicion(f"no encontré video entre el {a:.2f} y el {b:.2f}s")
             corrido = (b - a) / f - (b - a)          # cuánto se alarga (+) o acorta (-) el tramo
-            for pista in ("texto", "efectos", "stickers", "subtitulos"):
+            for pista in ("texto", "efectos", "stickers", "subtitulos", "sfx"):
                 for it in self.pistas[pista]:
                     if it["en"] >= b - 0.01:
                         it["en"] = round(it["en"] + corrido, 3)

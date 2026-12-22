@@ -62,7 +62,7 @@ JSON (omite lo que no uses):
  "transiciones": [{{"despues_de_clip": 0, "tipo": "{'|'.join(['corte'] + list(TRANSICIONES))}", "dur": 0.4}}],
  "textos": [{{"texto": "...", "clip": 0, "en": seg, "dur": seg, "posicion": "{'|'.join(POSICIONES)}",
    "tamano": "{'|'.join(TAMANOS)}", "color": "{'|'.join(COLORES)}", "fuente": "{'|'.join(FUENTES)}",
-   "estilo": "normal|neon|clave", "emocion": "fuerte|solemne|poetica"}}],
+   "estilo": "normal|neon|clave", "emocion": "fuerte|solemne|poetica", "detras": false}}],
  "efectos": [{{"tipo": "...", "clip": 0, "en": seg, "dur": seg, "intensidad": 1}}],
  "camara_lenta": [{{"clip": 0, "en": seg, "dur": seg, "factor": 0.5}}],
  "rafaga_drop": {{"dur": 1.2, "cada": 0.15}} o null,
@@ -81,6 +81,10 @@ REGLAS:
 - estilo "neon": letras con brillo que se encienden parpadeando (mejor en amarillo, naranja, rojo o blanco).
 - estilo "clave": 1-3 palabras GIGANTES con entrada «pop»; la fuente sale de "emocion" (fuerte = bloque grueso,
   solemne = serif clásica, poetica = caligráfica). No pongas "fuente" si usas "emocion".
+- "detras": true = texto GIGANTE de 1-2 palabras DETRÁS de la persona (la app la recorta cuadro a cuadro), con
+  glitch de color. Solo personas reales (en anime no). Títulos de lugar ("TOKYO") con fuente serif (playfair).
+- Los textos salen del VIDEO (el lugar, la acción, lo que dicen), nunca de las palabras del pedido
+  («SFX», «vlog», «AMV», «estilo» no son textos para poner en pantalla).
 - textos/efectos/camara_lenta: "clip" = índice del clip (0 = el primero) y "en" = segundos DESDE EL INICIO DE ESE
   CLIP. Efectos disponibles: {EFECTOS_TXT}.
 - drop_en_clip: el drop de la canción cae al empezar ese clip (para el momento más fuerte).
@@ -123,6 +127,8 @@ Si no es un cambio de edición, ops = [] y respondes en "respuesta"."""
 SISTEMA_REVISION = f"""Eres Luna revisando TU PROPIO preview como una editora exigente. Mira y escucha el video.
 Busca fallos concretos con su segundo: texto que tapa caras o no se lee, planos aburridos o repetidos, pantallas
 negras, cortes fuera de ritmo, efectos exagerados, gancho débil en los primeros 2 s, final sin cierre.
+Los textos marcados «DETRÁS de la persona» van entre el fondo y la persona A PROPÓSITO (la persona los tapa
+en parte, como en los vlogs): no los muevas ni digas que tapan la cara.
 OJO: el video original puede traer textos o subtítulos QUEMADOS en la imagen. Esos NO son elementos del proyecto
 y no se pueden quitar: solo corrige elementos que estén en la lista del proyecto (con su id y su texto exacto).
 La RÁFAGA de cortes rapidísimos (~0,15 s) en el drop/clímax es a propósito (estilo AMV): no la quites ni la cambies.
@@ -159,6 +165,7 @@ class AgenteEditor:
         self._pendiente = None        # pregunta de estilo esperando respuesta: {"videos", "pedido", "propuesta"}
         self._opciones = []           # botones extra de este turno
         self.mapas = {}               # ruta -> mapa del video (analizar_video)
+        self._estilo_turno = None     # estilo del último plan (amv, vlog…): decide qué plantilla aplica el código
         self._turno = []              # [(herramienta, ok, error)] del turno actual
         self._video_turno = None
         self.peticiones = []          # [(modelo, ok, detalle)] peticiones a la IA de este turno
@@ -365,8 +372,26 @@ class AgenteEditor:
         self._p().mover_clip(id, posicion)
         return {"orden": [c["id"] for c in self._p().pistas["video"]]}
 
-    def h_agregar_texto(self, texto=None, inicio=None, fin=None, id=None, **est):  # noqa: A002
+    def _es_anime(self, en=None):
+        """¿El video (en ese segundo de la línea de tiempo, o cualquiera del proyecto) es anime/dibujo?"""
         p = self._p()
+        rutas = [m["ruta"] for m in p.d["medios"].values()]
+        if en is not None:
+            c, _t = p.linea_a_fuente(float(en))
+            if c is not None:
+                rutas = [p.d["medios"][c["medio"]]["ruta"]]
+        for r in rutas:
+            mapa = self.mapas.get(r) or _analisis_en_cache(r) or {}
+            if _n(mapa.get("tipo")) == "anime":
+                return True
+        return False
+
+    def h_agregar_texto(self, texto=None, inicio=None, fin=None, id=None, detras=None, **est):  # noqa: A002
+        p = self._p()
+        if detras and self._es_anime(inicio):
+            self.notas.append("En anime no pongo el texto detrás del personaje (el recorte automático solo funciona "
+                              "bien con personas reales): lo dejé delante.")
+            detras = None
         est = {k: v for k, v in est.items() if v is not None and k in ("posicion", "tamano", "color", "fuente",
                                                                         "animacion", "estilo", "emocion")}
         if id:
@@ -398,6 +423,10 @@ class AgenteEditor:
             defecto.update(fuente=FUENTE_EMOCION[emo], color=COLOR_EMOCION[emo], tamano="gigante", animacion="pop",
                            emocion=emo)
         defecto.update(est)
+        if detras:
+            defecto.update(detras=True)
+            if "animacion" not in est:
+                defecto["animacion"] = "glitch_color"
         tid = p.agregar_texto(texto, ini, dur, **defecto)
         aviso = None
         if dur < 0.3 * len(str(texto).split()):
@@ -720,7 +749,7 @@ class AgenteEditor:
         p = self._p()
         movidos = []
         for t in p.pistas["texto"]:
-            if t.get("grupo") == "final":
+            if t.get("grupo") in ("final", "hora") or t.get("detras"):   # el de detrás se cruza con la persona a propósito
                 continue
             self._estado(f"Mirando que «{t['texto'][:20]}» no tape caras…")
             pos, _n_caras = CA.posicion_libre(p, t)
@@ -731,7 +760,7 @@ class AgenteEditor:
             p.guardar()
         return {"movidos": movidos}
 
-    def h_final(self, palabra, color="rojo", dur=2.0, fuente=None):
+    def h_final(self, palabra, color="rojo", dur=2.0, fuente=None, animacion="glitch_fuentes"):
         """Cierre: fundido a negro en los últimos «dur» segundos y una palabra que parpadea cambiando de fuente
         (glitch) hasta quedarse fija. La música baja con el fundido."""
         p = self._p()
@@ -750,14 +779,121 @@ class AgenteEditor:
                 p.pistas["texto"].remove(x)
         p.agregar_efectos([{"tipo": "fundido_negro", "en": a, "dur": dur, "grupo": "final"}], "final: fundido")
         entra = round(a + min(0.8, dur * 0.45) * 0.6, 3)  # la palabra aparece cuando ya casi es negro
-        tid = p.agregar_texto(palabra.upper(), en=entra, dur=round(total - entra, 3), posicion="centro",
-                              tamano="gigante", color=color if color in COLORES else "rojo",
-                              fuente=fuente if fuente in FUENTES else "anton", animacion="glitch_fuentes")
+        limpio = animacion == "fundido"                 # «good night» del vlog: minúsculas, sin glitch
+        tid = p.agregar_texto(palabra if limpio else palabra.upper(), en=entra, dur=round(total - entra, 3),
+                              posicion="centro", tamano="grande" if limpio else "gigante",
+                              color=color if color in COLORES else "rojo",
+                              fuente=fuente if fuente in FUENTES else "anton",
+                              animacion="fundido" if limpio else "glitch_fuentes")
         p.buscar(tid)[2]["grupo"] = "final"
+        for t in list(p.pistas["texto"]):                  # el final va limpio: los textos que seguían, terminan antes
+            if t.get("grupo") != "final" and t["en"] + t["dur"] > entra:
+                if t["en"] >= entra - 0.4:
+                    p.pistas["texto"].remove(t)
+                else:
+                    t["dur"] = round(entra - t["en"], 3)
         for m in p.pistas["musica"]:
             m["fade_out"] = round(max(m.get("fade_out", 0), dur), 3)
         p.guardar()
-        return {"palabra": palabra.upper(), "desde": a, "dur": dur, "color": color}
+        return {"palabra": palabra if limpio else palabra.upper(), "desde": a, "dur": dur, "color": color,
+                "animacion": "fundido" if limpio else "glitch_fuentes"}
+
+    def h_sfx(self, modo="auto", volumen=1.0):
+        """Un efecto de sonido en cada corte, texto y acción (estilo E). Hechos por código: sin derechos."""
+        p = self._p()
+        if modo in ("quitar", "ninguno"):
+            p.poner_sfx([])
+            return {"total": 0, "quitados": True}
+        total = p.duracion()
+        ev = []                                         # (segundo, nombre, prioridad, por)
+        pos = p.posiciones()
+        for i, (c, x, _y) in enumerate(pos[1:], 1):
+            if c.get("grupo") == "rafaga" and pos[i - 1][0].get("grupo") == "rafaga":
+                continue                                # la ráfaga entera lleva un solo golpe (abajo)
+            ev.append((max(0.0, x - 0.12), "swish" if i % 2 else "whoosh", 2, "corte"))
+        for t in p.pistas["texto"]:
+            if t.get("grupo") == "final":
+                continue
+            nombre = "glitch" if t.get("animacion") in ("glitch_color", "glitch_fuentes") else (
+                "obturador" if t.get("fuente") in ("playfair", "cormorant", "dmserif", "cinzel", "marcellus")
+                else ("pop" if t.get("tamano") in ("grande", "gigante") else "click"))
+            ev.append((t["en"], nombre, 3, "texto"))
+        for e in p.pistas["efectos"]:
+            if e.get("grupo") == "auto":                # los golpes al ritmo son muchos: no llevan SFX cada uno
+                continue
+            nombre = {"destello": "obturador", "zoom_golpe": "golpe", "sacudida": "golpe", "glitch": "glitch",
+                      "fundido_negro": None}.get(e["tipo"], None)
+            if nombre:
+                ev.append((e["en"], nombre, 4, "accion"))
+        raf = [x for c, x, _y in pos if c.get("grupo") == "rafaga"]
+        if raf:
+            ev.append((min(raf), "golpe", 5, "accion"))
+        fin = [t for t in p.pistas["texto"] if t.get("grupo") == "final"]
+        if fin:
+            ev.append((fin[0]["en"] + 0.2, "ding", 5, "final"))
+        ev.sort(key=lambda e: (-e[2], e[0]))
+        elegidos = []
+        for t, nombre, _pr, por in ev:                  # dos sonidos casi a la vez se pisan: gana el más importante
+            if t < total - 0.05 and all(abs(t - u) >= 0.14 for u, _n2, _p in elegidos):
+                elegidos.append((t, nombre, por))
+        elegidos.sort()
+        n = p.poner_sfx([{"nombre": nm, "en": t, "volumen": volumen, "por": por} for t, nm, por in elegidos])
+        cuenta = {}
+        for _t, _nm, por in elegidos:
+            cuenta[por] = cuenta.get(por, 0) + 1
+        return {"total": n, "cortes": cuenta.get("corte", 0), "textos": cuenta.get("texto", 0),
+                "acciones": cuenta.get("accion", 0), "final": cuenta.get("final", 0),
+                "sonidos": sorted({nm for _t, nm, _p in elegidos})}
+
+    def h_plantilla_vlog(self):
+        """Reglas fijas de plantillas/vlog_sfx.json sobre lo que armó el plan: texto grande DETRÁS de la persona con
+        glitch de color, títulos de lugar en serif (también detrás), hora en pantalla, flashes en algunos cortes,
+        cierre «good night» y un SFX en cada corte, texto y acción."""
+        p = self._p()
+        hecho = {"detras": [], "anime": False, "hora": None, "flashes": 0}
+        anime = self._es_anime()
+        hecho["anime"] = anime
+        serif = ("playfair", "cormorant", "dmserif", "cinzel", "marcellus", "abril")
+        for t in p.pistas["texto"]:
+            if t.get("grupo") == "final":
+                continue
+            grande = t.get("tamano") in ("grande", "gigante") or t.get("estilo") == "clave"
+            if not grande or len(str(t["texto"]).split()) > 3:
+                continue                                 # frases largas: van delante, para leerse
+            lugar = t.get("fuente") in serif
+            t.update(tamano="gigante", color="blanco", fuente="playfair" if lugar else "anton",
+                     animacion="glitch_color", estilo="normal")
+            t.pop("emocion", None)
+            if not anime:
+                t["detras"] = True
+            hecho["detras"].append(t["texto"])
+        # hora en pantalla (la de grabación del video, si el archivo la trae): chiquita arriba al entrar cada escena
+        horas = 0
+        for c, x, y in p.posiciones():
+            if y - x < 1.0 or c.get("grupo") == "rafaga":
+                continue
+            hora = _hora_grabacion(p.d["medios"][c["medio"]]["ruta"], c["desde"])
+            if not hora:
+                continue
+            p.agregar_texto(hora, en=round(x + 0.1, 3), dur=round(min(2.0, y - x - 0.15), 3), posicion="arriba",
+                            tamano="chico", color="blanco", fuente="nunito", animacion="fundido")
+            p.pistas["texto"][-1]["grupo"] = "hora"
+            horas += 1
+            hecho["hora"] = hora
+        hecho["horas"] = horas
+        # flash en uno de cada 4 cortes (en la referencia: los cambios fuertes)
+        cortes = [x for c, x, _y in p.posiciones()[1:] if c.get("grupo") != "rafaga"]
+        flashes = [{"tipo": "destello", "en": round(max(0.0, x - 0.05), 3), "dur": 0.22, "intensidad": 0.8,
+                    "grupo": "vlog"} for x in cortes[3::4]]
+        if flashes:
+            p.agregar_efectos(flashes, "flashes del vlog")
+        hecho["flashes"] = len(flashes)
+        p.guardar()
+        if not any(t.get("grupo") == "final" for t in p.pistas["texto"]):
+            self.ejecutar("final", {"palabra": "good night", "color": "blanco", "fuente": "playfair",
+                                    "animacion": "fundido"})
+        self.ejecutar("sfx", {})
+        return hecho
 
     def h_efecto(self, tipo, inicio, dur=None, intensidad=1.0):
         t = ALIAS_EFECTO.get(str(tipo).lower(), str(tipo).lower())
@@ -793,6 +929,9 @@ class AgenteEditor:
         if not isinstance(campos, dict) or not campos:
             raise ErrorEdicion("campos tiene que ser un objeto con lo que quieres cambiar")
         p = self._p()
+        if isinstance(campos.get("posicion"), str) and campos["posicion"] not in POSICIONES:
+            x = _n(campos["posicion"])                  # «centro-abajo», «parte de arriba»… -> la que más se parece
+            campos = dict(campos, posicion="abajo" if "abajo" in x else "arriba" if "arriba" in x else "centro")
         antes = dict(p.buscar(id)[2])
         p.editar(id, **campos)
         despues = p.buscar(id)[2]
@@ -1017,7 +1156,7 @@ class AgenteEditor:
         self._pendiente = {"videos": videos, "pedido": texto, "propuesta": propuesta, "estilo": estilo,
                            "sugerida": None}
         tiene_cancion = any(a.lower().endswith(EXT_AUDIO) for a in self.adjuntos)
-        nombres = {"amv": "⚡ AMV", "cinematico": "🎬 Cinemático", "mezcla": "🔀 Mezcla de los dos"}
+        nombres = NOMBRES_ESTILO
         partes = []
         if estilo is None:
             partes.append(f"{razon} → te recomiendo **{nombres[propuesta][2:]}**.")
@@ -1042,7 +1181,7 @@ class AgenteEditor:
         if estilo is None:
             self._opciones = [{"texto": nombres[e] + cancion + (" (recomendado)" if e == propuesta else ""),
                                "valor": f"Sí, estilo {e}", "accion": None}
-                              for e in [propuesta] + [e for e in ESTILOS_EDIT if e != propuesta]]
+                              for e in _alternativas(propuesta)]
             if not sugerida and not tiene_cancion:
                 partes.append("Elige el estilo y escribe la canción junto (ej. «AMV con Gold de Spandau Ballet»).")
         elif sugerida:
@@ -1052,7 +1191,7 @@ class AgenteEditor:
         if tiene_cancion and estilo is None:
             partes.append("¿Qué estilo quieres? (con esa canción)")
         elif estilo is None and sugerida:
-            partes.append("¿Qué estilo quieres: AMV, cinemático o mezcla?")
+            partes.append("¿Qué estilo quieres: " + ", ".join(nombres[e][2:] for e in _alternativas(propuesta)) + "?")
         return "\n".join(partes)
 
     def _cancion_por_nombre(self, consulta):
@@ -1170,7 +1309,10 @@ class AgenteEditor:
                    f"Partes del estilo aplicadas: {', '.join(partes)}. Devuelve el JSON del plan.")
         self._estado("Luna está planeando el edit…")
         plan = self._ia(PL.componer(partes) + "\n" + CONTRATO_PLAN, usuario, 3500)
+        self._estilo_turno = _estilo_pedido(pedido)
         self._aplicar_plan(plan, [v for v, _m in mapas])
+        if self.proyecto is not None and self._estilo_turno == "vlog":
+            self.ejecutar("plantilla_vlog", {})
         if self.proyecto is not None and self.proyecto.pistas["texto"]:
             self.ejecutar("acomodar_textos", {})
         if any(n == "agregar_clips" and ok for n, ok, _e in self._turno):
@@ -1257,7 +1399,7 @@ class AgenteEditor:
             self.ejecutar("agregar_texto", {"texto": t.get("texto"), "inicio": ini,
                                             "fin": ini + float(t.get("dur") or 2.0),
                                             **{k: t.get(k) for k in ("posicion", "tamano", "color", "fuente",
-                                                                     "estilo", "emocion")}})
+                                                                     "estilo", "emocion", "detras")}})
         for e in plan.get("efectos") or []:
             ini = t_linea(e, "efecto")
             if ini is None:
@@ -1277,7 +1419,11 @@ class AgenteEditor:
             self.ejecutar("velocidad", {"inicio": ini, "fin": ini + float(c.get("dur") or 1.0),
                                         "factor": c.get("factor", 0.5)})
         if isinstance(fin_, dict) and fin_.get("palabra"):     # el cierre va después de todo (ya con la duración final)
-            self.ejecutar("final", {k: fin_.get(k) for k in ("palabra", "color", "dur")})
+            if self._estilo_turno == "vlog":                   # plantilla vlog_sfx: «good night» limpio
+                self.ejecutar("final", {"palabra": "good night", "color": "blanco", "fuente": "playfair",
+                                        "animacion": "fundido", "dur": fin_.get("dur")})
+            else:
+                self.ejecutar("final", {k: fin_.get(k) for k in ("palabra", "color", "dur")})
 
     # ---- corrección puntual: 1 petición con prompt mínimo
     def _corregir(self, pedido):
@@ -1390,6 +1536,8 @@ class AgenteEditor:
             arregladas = self._aplicar_ops(ops, revision=True)
             self.revision["corregidas"] = arregladas
             if arregladas:
+                if p.pistas.get("sfx"):                 # cortes o textos movidos: los SFX vuelven a caer en su sitio
+                    self.ejecutar("sfx", {})
                 self.ejecutar("preview", {})
 
     def _chequeos_locales(self, ruta):
@@ -1601,8 +1749,28 @@ def _describir(hechos, p=None):
                 partes.append(f"zoom suave en {r['en_ritmo']} tiempos de la música")
             out.append("Golpes al ritmo: " + ", ".join(partes) + ".")
         elif nombre == "final":
+            como = "apareciendo suave" if r.get("animacion") == "fundido" else "parpadeando entre fuentes"
             out.append(f"Final: fundido a negro en los últimos {_s(r.get('dur'))} y «{r.get('palabra')}» en "
-                       f"{r.get('color')} parpadeando entre fuentes; el sonido baja junto con la imagen.")
+                       f"{r.get('color')} {como}; el sonido baja junto con la imagen.")
+        elif nombre == "sfx":
+            if r.get("quitados"):
+                out.append("Quité los efectos de sonido.")
+            else:
+                out.append(f"Efectos de sonido (hechos por código, sin derechos): {r.get('total')} en total — "
+                           f"{r.get('cortes')} en cortes, {r.get('textos')} en textos, {r.get('acciones')} en acciones"
+                           + (", uno en el final" if r.get("final") else "") + f" ({', '.join(r.get('sonidos') or [])}).")
+        elif nombre == "plantilla_vlog":
+            det = r.get("detras") or []
+            if det and r.get("anime"):
+                out.append(f"Textos grandes con glitch de color ({', '.join('«%s»' % x for x in det)}); delante, "
+                           "porque en anime no recorto al personaje.")
+            elif det:
+                out.append(f"Texto DETRÁS de la persona con glitch de color: {', '.join('«%s»' % x for x in det)} "
+                           "(si en ese momento no se ve a nadie, va delante).")
+            if r.get("horas"):
+                out.append(f"Hora de grabación en pantalla al entrar {r['horas']} escena(s) (ej. {r.get('hora')}).")
+            if r.get("flashes"):
+                out.append(f"Flash blanco en {r['flashes']} cambio(s) de escena.")
         elif nombre == "rafaga":
             out.append(f"Ráfaga de {r.get('cortes')} cortes (uno cada {r.get('cada')} s) con los momentos más fuertes,"
                        f" en {_s(r.get('en'))}" + (" con flash blanco en el primer golpe" if a.get("flash", True) else "")
@@ -1706,12 +1874,26 @@ def _nombro_cancion(pedido):
     return bool(re.search(r"\b(cancion|tema|rola|song|de [a-z]+ [a-z]+$)\b", x)) or ".mp3" in x or ".m4a" in x
 
 
-ESTILOS_EDIT = ("amv", "cinematico", "mezcla")
+ESTILOS_EDIT = ("amv", "cinematico", "mezcla", "motion", "viaje", "vlog")
 PALABRAS_ESTILO = {"amv": "estilo B: AMV épico de alta energía", "cinematico": "estilo A: cinemático emocional",
-                   "mezcla": "mezcla como los dos: estilo A en lo hablado y estilo B en la acción"}
+                   "mezcla": "mezcla como los dos: estilo A en lo hablado y estilo B en la acción",
+                   "motion": "estilo C: motion youtuber", "viaje": "estilo D: viaje cinematográfico",
+                   "vlog": "estilo E: vlog con SFX"}
+NOMBRES_ESTILO = {"amv": "⚡ AMV", "cinematico": "🎬 Cinemático", "mezcla": "🔀 Mezcla de los dos",
+                  "motion": "🧩 Motion YouTuber", "viaje": "✈️ Viaje cinematográfico", "vlog": "📹 Vlog con SFX"}
+PLANTILLA_ESTILO = {"motion": "motion_youtuber", "viaje": "viaje_cinematico", "vlog": "vlog_sfx"}
 
 
-PALABRAS_EDICION = ("texto", "letra", "subtitul", "efecto", "zoom", "filtro", "color", "brillo", "transicion", "flash",
+def _alternativas(propuesta):
+    """El estilo propuesto + 2 parecidos (para los botones)."""
+    if propuesta in ("motion", "viaje", "vlog"):
+        orden = {"motion": ("vlog", "cinematico"), "viaje": ("vlog", "cinematico"), "vlog": ("viaje", "motion")}
+        return [propuesta, *orden[propuesta]]
+    return [propuesta] + [e for e in ("amv", "cinematico", "mezcla") if e != propuesta]
+
+
+PALABRAS_EDICION = ("sfx", "sonido", "referencia", "plantilla", "vlog", "motion", "viaje", "glitch", "detras",
+                    "texto", "letra", "subtitul", "efecto", "zoom", "filtro", "color", "brillo", "transicion", "flash",
                     "sacudida", "shake", "velocidad", "lent", "rapid", "clip", "segundo", "final", "titulo",
                     "sticker", "gif", "emoji", "fondo", "voz", "volumen", "neon", "borde", "sombra", "blur",
                     "desenfoque", "glitch", "corte", "rafaga", "mas ", "menos", "grande", "chic", "arriba",
@@ -1725,7 +1907,15 @@ def _pedido_cancion(texto):
         return None
     import unicodedata as _u
     texto = "".join(c for c in _u.normalize("NFD", str(texto or "")) if _u.category(c) != "Mn")   # sin tildes
-    t = re.split(r"[,.;!?]| y (?:hazlo|haz|que)\b| estilo\b| en (?:estilo|amv|cinem)", texto)[0] if texto else ""
+    trozos = re.split(r"[,.;!?]| y (?:hazlo|haz|que)\b| estilo\b| en (?:estilo|amv|cinem)", texto) if texto else []
+    for t in trozos:                                    # «hazlo estilo viaje con Gold de Spandau»: el 2.º trozo
+        q = _cancion_en(t)
+        if q:
+            return q
+    return None
+
+
+def _cancion_en(t):
     pats = (r"\b(?:ponle|ponme|pon|usa|use|mete|metele|agrega|agregale|con)\s+(?:(?:la|el|esta|este)\s+)?"
             r"(?:cancion|rola|tema|musica|song)\s+(?:de\s+|que\s+se\s+llama\s+)?(?P<q>.+)",
             r"\b(?:ponle|pon|usa|mete|metele|agregale)\s+la\s+(?:de|que\s+se\s+llama)\s+(?P<q>.+)",
@@ -1757,6 +1947,12 @@ def _corto(t, n=32):
 def _estilo_pedido(texto):
     """El estilo que el usuario ya dijo en su mensaje (amv / cinematico / mezcla) o None."""
     x = _n(texto)
+    if re.search(r"\b(estilo c|motion\s?(youtuber|graphics?)?|youtuber|grafic\w* animad\w*)\b", x):
+        return "motion"
+    if re.search(r"\b(estilo d|viaje\w*|travel|paseo)\b", x):
+        return "viaje"
+    if re.search(r"\b(estilo e|vlog\w*|sfx|efectos de sonido)\b", x):
+        return "vlog"
     if re.search(r"\b(mezcla|mezclado|como los dos|los dos estilos|ambos)\b", x):
         return "mezcla"
     if re.search(r"\b(amv|epic[oa]s?|hype|energia|energetic[oa]|phonk|estilo b|alta energia|peleas? epic)", x):
@@ -1773,6 +1969,13 @@ def _proponer_estilo(mapa):
     accion = sum(t in ("golpe", "kill", "epico", "clutch", "muerte") for t in tipos)
     dialogo = sum(t == "dialogo" for t in tipos) + min(4, len(mapa.get("frases") or []) // 6)
     que = mapa.get("resumen") or ""
+    xq = " " + _n(f"{que} {mapa.get('titulo') or ''}") + " "
+    if tipo == "vlog" or re.search(r" (vlog|mi dia|rutina|un dia (en|con)) ", xq):
+        return "vlog", "Es un vlog del día"
+    if tipo == "viaje" or re.search(r" (viaje|ciudad|paisaje|turis\w*|calles?|atardecer|playa) ", xq):
+        return "viaje", "Son clips de viaje y de ciudad"
+    if tipo in ("charla", "tutorial", "educativo", "podcast") and tipo != "anime":
+        return "motion", "Es una persona hablando a cámara"
     if tipo in ("anime", "deporte") and accion >= 2 or "pelea" in _n(que) or accion >= 4:
         if dialogo >= 4 and amb in ("triste", "epico", "misterio"):
             return "mezcla", f"Tiene acción ({accion} momentos fuertes) y también diálogo"
@@ -1838,6 +2041,24 @@ def _ajustar_tramo(ruta, desde, hasta, notas=None):
 
 
 # ---------------------------------------------------------------------------------------- análisis local
+def _hora_grabacion(ruta, t_src=0.0):
+    """«6:20 PM»: hora en que se grabó ese momento del video (metadato creation_time + t_src), o None."""
+    import datetime as _dt
+    try:
+        r = subprocess.run([_ffmpeg(), "-hide_banner", "-i", str(ruta)], capture_output=True, text=True,
+                           encoding="utf-8", errors="ignore", timeout=30)
+        m = re.search(r"creation_time\s*:\s*(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)", r.stderr)
+        if not m:
+            return None
+        utc = _dt.datetime.fromisoformat(m.group(1)).replace(tzinfo=_dt.timezone.utc)
+        if utc.year < 2005:                              # 1970/1904: el archivo no trae la hora de verdad
+            return None
+        h = (utc.astimezone() + _dt.timedelta(seconds=float(t_src or 0)))
+        return h.strftime("%I:%M %p").lstrip("0")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _analisis_en_cache(ruta):
     """Si tools/gemini.py ya analizó este mismo archivo, se reutiliza (0 peticiones)."""
     try:

@@ -15,6 +15,8 @@ import subprocess
 import time
 from pathlib import Path
 
+import numpy as np
+
 from tools import editor_libre as EL
 from tools.proyecto import TRANSICIONES, ErrorEdicion, Proyecto, info_medio
 
@@ -130,6 +132,95 @@ def _lista_subtitulos(p: Proyecto, W, H, cache: Path) -> Path:
     return lista
 
 
+VERSION_DETRAS = 3
+
+
+def _secuencia_detras(p, t, W, H, fps, cache: Path):
+    """Texto DETRÁS de la persona: cuadro a cuadro, a las letras se les quita la silueta de la persona en ese
+    cuadro del video final. -> (lista .ffconcat, x, y) o None si no se ve ninguna persona (va delante, normal)."""
+    from tools import recorte_persona as RP
+    from tools import texto_animado as TA
+    a, dur = float(t["en"]), float(t["dur"])
+    clips = [(c["id"], c["medio"], c["desde"], c["hasta"], c.get("velocidad", 1.0), round(x, 3))
+             for c, x, y in p.posiciones() if y > a and x < a + dur]
+    clave = hashlib.md5(json.dumps([VERSION_DETRAS, TA.VERSION, {k: t.get(k) for k in (
+        "texto", "en", "dur", "tamano", "color", "fuente", "animacion", "estilo", "emocion", "posicion")},
+        clips, p.d.get("relleno"), W, H, fps], sort_keys=True).encode()).hexdigest()[:12]
+    carpeta = cache / f"td_{clave}"
+    lista = carpeta / "lista.ffconcat"
+    if (carpeta / "sin_persona").is_file():
+        return None
+    if lista.is_file():
+        x, y = (int(v) for v in (carpeta / "pos.txt").read_text().split())
+        return lista, x, y
+    carpeta.mkdir(parents=True, exist_ok=True)
+    # cuadros del texto (animado o fijo), uno por cuadro del video
+    if TA.animado(t):
+        cs = TA.cuadros(t, W, fps)
+    else:
+        from PIL import Image
+        cs = [(Image.open(_png_texto(t, W, cache)).convert("RGBA"), dur)]
+    w = max(c.size[0] for c, _d in cs)
+    h = max(c.size[1] for c, _d in cs)
+    n = max(1, int(round(dur * fps)))
+    marcas = np.cumsum([d for _c, d in cs])
+    mascaras = RP.mascaras_linea(p, a, a + dur, fps, W, H)
+    if not RP.hay_persona(mascaras):
+        (carpeta / "sin_persona").write_text("1")
+        return None
+    pos = t.get("posicion", "centro")
+    x = (W - w) // 2
+    y = _altura_detras(mascaras, W, H, w, h, {"arriba": int(H * 0.17) - h // 2,
+                                              "abajo": int(H * 0.78) - h // 2}.get(pos, (H - h) // 2))
+    import cv2
+    from PIL import Image
+    lineas = ["ffconcat version 1.0"]
+    for k in range(n):
+        tk = (k + 0.5) / fps
+        img = cs[min(len(cs) - 1, int(np.searchsorted(marcas, tk, side="right")))][0]
+        lienzo = np.zeros((h, w, 4), np.uint8)
+        ox, oy = (w - img.size[0]) // 2, (h - img.size[1]) // 2
+        lienzo[oy:oy + img.size[1], ox:ox + img.size[0]] = np.asarray(img)
+        m = cv2.resize(mascaras[min(k, len(mascaras) - 1)], (W, H), interpolation=cv2.INTER_LINEAR)
+        # la parte de la máscara que cae bajo el texto (el texto puede salirse del cuadro: se recorta)
+        sub = np.zeros((h, w), np.float32)
+        ya, yb, xa, xb = max(0, y), min(H, y + h), max(0, x), min(W, x + w)
+        if yb > ya and xb > xa:
+            sub[ya - y:yb - y, xa - x:xb - x] = m[ya:yb, xa:xb]
+        lienzo[..., 3] = (lienzo[..., 3].astype(np.float32) * (1.0 - sub)).astype(np.uint8)
+        ruta = carpeta / f"d{k:05d}.png"
+        Image.fromarray(lienzo, "RGBA").save(ruta, compress_level=1)
+        lineas += [f"file '{ruta.as_posix()}'", f"duration {1.0 / fps:.5f}"]
+    lineas.append(f"file '{ruta.as_posix()}'")
+    (carpeta / "pos.txt").write_text(f"{x} {y}")
+    lista.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+    return lista, x, y
+
+
+def _altura_detras(mascaras, W, H, w, h, y_pedida, tapado=0.22):
+    """Altura del texto detrás: como en los vlogs, a la altura de la cabeza, donde la persona tapa una parte
+    (~22 %) y el resto se lee. Si la persona no cruza el texto en ninguna altura, se queda donde se pidió."""
+    import cv2
+    muestras = mascaras[::max(1, len(mascaras) // 8)]
+    prom = np.mean([cv2.resize(m, (W // 4, H // 4), interpolation=cv2.INTER_AREA) for m in muestras], axis=0)
+    x0, x1 = max(0, (W - w) // 8), min(W // 4, (W + w) // 8)
+    mejor, costo_mejor = y_pedida, None
+    for yc in np.arange(0.12, 0.66, 0.02) * H:
+        y = int(yc - h / 2)
+        if y < 0.06 * H - h * 0.15 or y + h > 0.9 * H:   # que no se pegue al borde (la letra trae su margen)
+            continue
+        ya, yb = max(0, y // 4), min(H // 4, (y + h) // 4)
+        if yb <= ya:
+            continue
+        cubre = float(prom[ya:yb, x0:x1].mean())
+        if cubre < 0.06:                                # la persona ni lo toca: no parece «detrás»
+            continue
+        costo = abs(cubre - tapado) + 0.15 * abs(y - y_pedida) / H
+        if costo_mejor is None or costo < costo_mejor:
+            mejor, costo_mejor = y, costo
+    return int(mejor)
+
+
 def _encuadre_clip(p, c, m, W, H, i):
     """Filtro [vr{i}] -> [ve{i}]. relleno «seguir»: el recorte vertical sigue a la cara o a la acción del clip."""
     relleno = p.d["relleno"]
@@ -206,6 +297,21 @@ def construir(p: Proyecto, escala=1.0, fps=None):
             g.append(f"[{cv}][{ca}][{vids[i]}][{auds[i]}]concat=n=2:v=1:a=1[{nv}][{na}]")
             acumulado += p.largo_clip(clips[i][0])
         cv, ca = nv, na
+
+    # --- texto DETRÁS de la persona: va antes de los efectos (un zoom o una sacudida lo mueven junto con ella) ---
+    for j, t in enumerate(p.pistas["texto"]):
+        if not t.get("detras"):
+            continue
+        r = _secuencia_detras(p, t, W, H, fps, cache)
+        if r is None:                                    # no se ve persona: el texto va delante, como uno normal
+            t["_delante"] = True
+            continue
+        lista, x, y = r
+        k = entrada(["-f", "concat", "-safe", "0", "-i", str(lista)])
+        g.append(f"[{k}:v]format=rgba,setpts=PTS-STARTPTS+{_f(t['en'])}/TB[td{j}]")
+        g.append(f"[{cv}][td{j}]overlay=x={x}:y={y}:eof_action=pass:"
+                 f"enable='between(t,{_f(t['en'])},{_f(t['en'] + t['dur'])})'[tdo{j}]")
+        cv = f"tdo{j}"
 
     # --- efectos (cada uno solo en su tramo) --------------------------------------------------------------
     # El video se parte en ANTES | TRAMO (con el efecto) | DESPUÉS y se vuelve a pegar con concat. concat consume
@@ -284,7 +390,7 @@ def construir(p: Proyecto, escala=1.0, fps=None):
         cv = "sub"
 
     # --- textos -------------------------------------------------------------------------------------------
-    textos = list(p.pistas["texto"])
+    textos = [t for t in p.pistas["texto"] if not t.get("detras") or t.pop("_delante", False)]
     from tools import texto_animado as TA
     for j, t in enumerate(textos):
         if TA.animado(t):                            # neón, pop, parpadeo…: secuencia de cuadros dibujada en la PC
@@ -335,6 +441,20 @@ def construir(p: Proyecto, escala=1.0, fps=None):
         g.append("".join(f"[{x}]" for x in partes) +
                  f"amix=inputs={len(partes)}:duration=first:normalize=0[am]")
         ca = "am"
+
+    # --- efectos de sonido: TODOS en un solo wav (una entrada), encima de todo, sin agacharse con la voz ------
+    sfx = [e for e in p.pistas.get("sfx") or [] if e["en"] < total]
+    if sfx:
+        from tools import sfx as SFX
+        clave = hashlib.md5(json.dumps([[e["nombre"], e["en"], e.get("volumen", 1)] for e in sfx] + [total]
+                                       ).encode()).hexdigest()[:12]
+        wav = cache / f"sfx_{clave}.wav"
+        if not wav.is_file():
+            SFX.mezcla_wav(sfx, total, wav)
+        k = entrada(["-i", str(wav)])
+        g.append(f"[{k}:a]aresample={SR},aformat=sample_fmts=fltp:channel_layouts=stereo[sfx]")
+        g.append(f"[{ca}][sfx]amix=inputs=2:duration=first:normalize=0[asx]")
+        ca = "asx"
 
     g.append(f"[{cv}]format=yuv420p,trim=duration={_f(total)}[vout]")
     # pico máximo -1 dB (regla del prompt). El AAC vuelve a subir los picos de forma irregular (medido: con

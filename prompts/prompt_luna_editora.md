@@ -130,6 +130,38 @@ drop.
 - **Final:** fundido a negro con la marca de agua o el logo del usuario (si lo
   configuró), centrado.
 
+### ESTILO C — "MOTION YOUTUBER" (persona hablando a cámara)
+
+Cuándo usarlo: una persona explica, cuenta u opina mirando a cámara (tutorial, consejo, historia).
+Plantilla medida: plantillas/motion_youtuber.json.
+
+- Quitar silencios y trabas: la voz corre sin pausas muertas.
+- Las palabras clave de la transcripción salen como texto grande blanco junto a la persona o a pantalla
+  completa, con iconos que las ilustren (reloj para "horas", cámara para "cámara"…), números gigantes,
+  listas en ramas (mind map) y letras que se dispersan.
+- Fondo animado de color, transiciones con motion blur, B-roll insertado.
+- Se hace con Remotion (remotion/): plantillas de animación reutilizables. Iconos libres (Lucide), nada con
+  copyright.
+
+### ESTILO D — "VIAJE CINEMATOGRÁFICO" (clips de viaje, ciudad, paisajes)
+
+Cuándo usarlo: varios clips de un viaje, una ciudad, paseos, atardeceres.
+Plantilla medida: plantillas/viaje_cinematico.json.
+
+- Apertura con paneles verticales que entran uno a uno (cada uno un clip) y se abre a pantalla completa con
+  un título serif dorado elegante.
+- Clips cortos al beat, color cálido, rampas de velocidad, final con título.
+
+### ESTILO E — "VLOG CON SFX" (vlog del día, persona real)
+
+Cuándo usarlo: vlog del día, rutina, comida, salir a lugares, una persona real que se graba.
+Plantilla medida: plantillas/vlog_sfx.json.
+
+- Texto grande DETRÁS de la persona con glitch de color (solo personas reales; en anime no se hace).
+- Un SFX en cada corte, texto y acción (whoosh, pop, click, obturador…), de sonidos libres (CC0) o
+  generados por código en sonidos/. Nada con copyright.
+- Títulos de lugar en serif, hora en pantalla, flashes, cierre tipo "good night".
+
 ### Cómo mezclarlos
 
 Si el usuario pide "como los dos" o el material tiene diálogo Y acción: usa el ESTILO A

@@ -387,6 +387,9 @@ class LLMHandler:
         x = " " + _n(texto) + " "
         if x.strip() == "":
             return None
+        # un link de YouTube es música PARA EL EDIT (lo baja Luna), salvo que pida claro escucharla aquí
+        if re.search(r"youtu\.?be", texto or "", re.I) and not any(v in x for v in self.VERBOS_FUERTES):
+            return None
         def hay(*pals):
             return any(p in x for p in pals)
         tiene_musica = hay(" musica ", " cancion ", " canciones ", " tema ", " temas ", " rola ", " playlist ",

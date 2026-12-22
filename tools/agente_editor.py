@@ -125,6 +125,7 @@ Busca fallos concretos con su segundo: texto que tapa caras o no se lee, planos 
 negras, cortes fuera de ritmo, efectos exagerados, gancho débil en los primeros 2 s, final sin cierre.
 OJO: el video original puede traer textos o subtítulos QUEMADOS en la imagen. Esos NO son elementos del proyecto
 y no se pueden quitar: solo corrige elementos que estén en la lista del proyecto (con su id y su texto exacto).
+La RÁFAGA de cortes rapidísimos (~0,15 s) en el drop/clímax es a propósito (estilo AMV): no la quites ni la cambies.
 Corrige SOLO lo importante (máximo 5 ops) con las mismas ops del editor:
  {{"op": "editar", "id": "...", "campos": {{...}}}}, {{"op": "quitar", "id": "..."}}, {{"op": "efecto", "tipo": "...", "inicio": s, "dur": s}},
  cortar {{modo, inicio, fin}},
@@ -155,6 +156,8 @@ class AgenteEditor:
         self.on_estado = on_estado
         self.proyecto = None
         self.adjuntos = []            # archivos que mandó el usuario en esta sesión
+        self._pendiente = None        # pregunta de estilo esperando respuesta: {"videos", "pedido", "propuesta"}
+        self._opciones = []           # botones extra de este turno
         self.mapas = {}               # ruta -> mapa del video (analizar_video)
         self._turno = []              # [(herramienta, ok, error)] del turno actual
         self._video_turno = None
@@ -417,10 +420,14 @@ class AgenteEditor:
                 raise ErrorEdicion("la música es un beat instrumental generado por mí: no tiene letra que poner. "
                                    "Si quieres letra, pon una canción con voz (archivo en tu PC)")
             # solo el tramo de la canción que suena en el video (más rápido); en la PC, sin gastar peticiones
-            r = letra.palabras(m["ruta"], idioma, self._estado, desde=m["desde"], dur=m["dur"])
+            # se escucha desde 2 s antes: una palabra pegada al borde del tramo (el «GOLD!» del clímax) no se pierde
+            previo = min(2.0, m["desde"])
+            r = letra.palabras(m["ruta"], idioma, self._estado, desde=m["desde"] - previo, dur=m["dur"] + previo)
             if not r["hay_voz"]:
                 raise ErrorEdicion(f"no le puse letra: la canción no tiene voz clara ({r['motivo']})")
-            ws = r["palabras"]
+            ws = [w for w in r["palabras"] if w["t0"] >= m["desde"] - 0.15]
+            for w in ws:
+                w["t0"] = max(w["t0"], m["desde"])
             for i, w in enumerate(ws):                 # palabra por palabra, hasta que empieza la siguiente
                 en = m["en"] + (w["t0"] - m["desde"])
                 sig = (m["en"] + ws[i + 1]["t0"] - m["desde"]) if i + 1 < len(ws) else en + 1.2
@@ -492,6 +499,23 @@ class AgenteEditor:
         ini_cancion = float(desde) if desde is not None else 0.0
         en = float(inicio or 0.0)
         aviso = None
+        tramo = None
+        if desde is None and not letra_es_generado(ruta):
+            # canción real: el mejor tramo para la duración del edit (normalmente el estribillo) y su clímax
+            try:
+                from tools import cancion as CN
+                self._estado("Buscando el estribillo y el clímax de la canción…")
+                tramo = CN.mejor_tramo(ruta, max(4.0, p.duracion() - en))
+            except Exception as e:  # noqa: BLE001
+                _log(f"mejor_tramo falló: {e}")
+                tramo = None
+            if tramo:
+                ini_cancion = tramo["desde"]
+                if alinear_drop_a_segundo is not None:      # el clímax cae justo en el segundo pedido
+                    ini_cancion = tramo["climax"] - (float(alinear_drop_a_segundo) - en)
+                    if ini_cancion < 0:
+                        en, ini_cancion = en - ini_cancion, 0.0
+                    alinear_drop_a_segundo = None
         if alinear_drop_a_segundo is not None:
             if not ritmo or not ritmo["caidas"]:
                 aviso = "no encontré un drop claro en la canción; la puse desde el principio"
@@ -503,8 +527,15 @@ class AgenteEditor:
                     ini_cancion = 0.0
         mid = p.poner_musica(ruta, en=en, desde=ini_cancion, volumen=volumen, bajar_con_voz=bool(ducking))
         m = p.buscar(mid)[2]
+        if tramo and m["desde"] <= tramo["climax"] < m["desde"] + m["dur"]:
+            m["climax"] = tramo["climax"]                  # segundo DE LA CANCIÓN (la ráfaga va ahí)
+            p.guardar()
         r = {"id": mid, "cancion": descripcion, "en": m["en"], "desde_cancion": round(m["desde"], 2),
              "dur": m["dur"]}
+        if tramo:
+            r.update(tramo_desde=round(m["desde"], 2), tramo_hasta=round(m["desde"] + m["dur"], 2),
+                     tramo_que=tramo["etiqueta"],
+                     climax_en_linea=round(tramo["climax"] - m["desde"] + m["en"], 2) if m.get("climax") else None)
         if ritmo:
             off = m["en"] - m["desde"]
             beats = [round(float(b) + off, 2) for b in ritmo["beats"] if m["en"] <= float(b) + off < m["en"] + m["dur"]]
@@ -531,6 +562,9 @@ class AgenteEditor:
         dentro = lambda t: m["en"] <= t < m["en"] + m["dur"]            # noqa: E731
         beats = [round(float(b) + off, 3) for b in r["beats"] if dentro(float(b) + off)]
         drops = [round(float(r["beats"][i]) + off, 3) for i in r["caidas"] if dentro(float(r["beats"][i]) + off)]
+        if m.get("climax") is not None and dentro(m["climax"] + off):   # el clímax de la canción va primero
+            c = round(m["climax"] + off, 3)
+            drops = [c] + [d for d in drops if abs(d - c) > 1.0]
         self._unos = [round(float(b) + off, 3) for b in r["beats"][int(r.get("compas0", 0))::4] if dentro(float(b) + off)]
         return beats, drops, r.get("bpm")
 
@@ -574,6 +608,10 @@ class AgenteEditor:
         primero, resto = elegidos[0], sorted(elegidos[1:], key=lambda x: (x[1], x[2]))
         tramos = [(r, max(0.0, t - cada * 0.35), max(0.0, t - cada * 0.35) + cada) for _f, r, t in [primero] + resto]
         ids = p.reemplazar_tramo(a, a + dur, tramos)
+        for c in p.pistas["video"]:                          # marcados: la revisión no puede deshacer la ráfaga
+            if c["id"] in ids:
+                c["grupo"] = "rafaga"
+        p.guardar()
         if flash:
             p.agregar_efecto("destello", round(a, 3), 0.12, 1.0)
         out = {"en": round(a, 2), "dur": round(dur, 2), "cortes": len(ids), "cada": round(cada, 3),
@@ -645,6 +683,16 @@ class AgenteEditor:
                 "sacudidas": sum(1 for e in efs if e["tipo"] == "sacudida"),
                 "segundos_golpes": [t for t, _f in elegidos][:20]}
 
+    def h_bajar_musica(self, url):
+        """Baja el audio de un link de YouTube a musica/ (solo ese video, nunca la playlist)."""
+        from tools import musica_youtube as MY
+        ya = MY.ya_bajada(MY.buscar_link(url) or url)
+        try:
+            ruta = MY.bajar_audio(url, self._estado)
+        except RuntimeError as e:
+            raise ErrorEdicion(str(e)) from e
+        return {"ruta": str(ruta), "nombre": Path(ruta).stem, "ya_estaba": bool(ya)}
+
     def h_acomodar_textos(self):
         """Mueve cada texto (arriba/centro/abajo) a donde no tape las caras que se ven debajo (anime o personas)."""
         from tools import caras as CA
@@ -670,7 +718,8 @@ class AgenteEditor:
         if not palabra:
             raise ErrorEdicion("falta la palabra del final (p. ej. «HISTORIA»)")
         total = p.duracion()
-        dur = max(1.0, min(float(dur or 2.0), 4.0, total * 0.5))
+        # la palabra final se ve al menos 2 s (entra cuando la imagen ya casi está en negro)
+        dur = max(2.6, min(max(float(dur or 2.6), 2.6), 4.5, total * 0.5))
         a = round(total - dur, 3)
         for e in list(p.pistas["efectos"]):                # un solo final: se reemplaza el anterior
             if e.get("grupo") == "final":
@@ -693,6 +742,8 @@ class AgenteEditor:
         t = ALIAS_EFECTO.get(str(tipo).lower(), str(tipo).lower())
         if t in ("slow_mo", "camara_lenta"):
             raise ErrorEdicion("para cámara lenta usa la herramienta velocidad (factor 0.5)")
+        if t == "motion_blur" and dur is not None and float(dur) > 0.5:
+            dur = 0.4                     # es un efecto de transición: 6 s de desenfoque borran la acción
         eid = self._p().agregar_efecto(t, inicio, dur, intensidad)
         return {"id": eid, "tipo": t}
 
@@ -871,7 +922,7 @@ class AgenteEditor:
     def responder(self, texto, archivos=()):
         self._turno, self._video_turno, self.peticiones = [], None, []
         self.revision, self.notas, self._pedido = None, [], texto
-        self._hechos, self._inicio_revision = [], None
+        self._hechos, self._inicio_revision, self._opciones = [], None, []
         nuevos = [str(Path(a).resolve()) for a in (archivos or []) if Path(a).is_file()]
         videos_nuevos = [a for a in nuevos if a.lower().endswith(EXT_VIDEO)]
         for a in nuevos:
@@ -880,7 +931,31 @@ class AgenteEditor:
         x = _n(texto)
         respuesta, pregunta = "", ""
         try:
-            if self.proyecto is not None and not videos_nuevos and self._local(x):
+            # canción desde un link de YouTube: se baja SOLO el audio de ese video a musica/ y se usa
+            from tools import musica_youtube as MY
+            link = MY.buscar_link(texto)
+            cancion_nueva = any(a.lower().endswith(EXT_AUDIO) for a in nuevos)
+            if link:
+                r = self.ejecutar("bajar_musica", {"url": link})
+                if r["ok"]:
+                    cancion_nueva = True
+                    if r["ruta"] not in self.adjuntos:
+                        self.adjuntos.append(r["ruta"])
+            estilo = _estilo_pedido(texto)
+            if videos_nuevos and estilo is None:
+                # sin estilo en el mensaje: Luna mira el video, propone UNO con su razón y pregunta (1 sola vez)
+                self._pendiente = None
+                pregunta = self._preguntar_estilo(texto, videos_nuevos)
+            elif self._pendiente and not videos_nuevos:
+                pend, self._pendiente = self._pendiente, None
+                est = estilo or pend["propuesta"]
+                pedido = f"{pend['pedido']} — {texto} ({PALABRAS_ESTILO[est]})"
+                self._pedido = pedido
+                respuesta, pregunta = self._planificar(pedido, pend["videos"])
+            elif self.proyecto is not None and not videos_nuevos and cancion_nueva and \
+                    len(re.sub(r"https?://\S+", "", x).split()) <= 6:
+                respuesta = self._cambiar_cancion()           # «usa esta canción» sobre el edit que ya hay
+            elif self.proyecto is not None and not videos_nuevos and self._local(x):
                 respuesta = self._respuesta_local
             elif videos_nuevos or self.proyecto is None:
                 respuesta, pregunta = self._planificar(texto, videos_nuevos or self._videos())
@@ -893,6 +968,51 @@ class AgenteEditor:
         except ErrorEdicion as e:
             respuesta = f"No pude: {e}"
         return self._componer(respuesta, pregunta)
+
+    def _preguntar_estilo(self, texto, videos):
+        mapas = []
+        for v in videos:
+            r = self.ejecutar("analizar_video", {"archivo": v})
+            if r["ok"]:
+                mapas.append(r)
+        propuesta, razon = _proponer_estilo(mapas[0] if mapas else {})
+        self._pendiente = {"videos": videos, "pedido": texto, "propuesta": propuesta}
+        tiene_cancion = any(a.lower().endswith(EXT_AUDIO) for a in self.adjuntos)
+        nombres = {"amv": "⚡ AMV", "cinematico": "🎬 Cinemático", "mezcla": "🔀 Mezcla de los dos"}
+        self._opciones = [{"texto": nombres[e] + (" (te lo recomiendo)" if e == propuesta else ""),
+                           "valor": f"Estilo {e}", "accion": None}
+                          for e in [propuesta] + [e for e in ESTILOS_EDIT if e != propuesta]]
+        musica = ("Con la canción que me pasaste." if tiene_cancion else
+                  "¿Y qué música? Pega el link de YouTube (o arrastra tu mp3) junto con tu respuesta, "
+                  "por ejemplo: «AMV con https://youtube.com/…».")
+        return (f"{razon} → te recomiendo **{nombres[propuesta][2:]}**.\n¿Qué estilo quieres: AMV, cinemático o "
+                f"mezcla? {musica}")
+
+    def _grupo(self, id_):
+        try:
+            return self.proyecto.buscar(id_)[2].get("grupo")
+        except (ErrorEdicion, AttributeError):
+            return None
+
+    def _es_rafaga(self, id_):
+        return self._grupo(id_) == "rafaga"
+
+    def _cambiar_cancion(self):
+        """Nueva canción para el edit que ya existe: se cambia la música (mejor tramo + clímax), se rehacen los
+        golpes al ritmo y se arma el preview. 0 peticiones a la IA."""
+        p = self._p()
+        cancion = next((x for x in reversed(self.adjuntos) if x.lower().endswith(EXT_AUDIO)), None)
+        if not cancion:
+            return "No encontré la canción."
+        vol = p.pistas["musica"][0]["volumen"] if p.pistas["musica"] else 0.8
+        if p.pistas["musica"]:
+            self.ejecutar("poner_musica", {"quitar": True})
+        r = self.ejecutar("poner_musica", {"archivo": cancion, "volumen": vol})
+        if r["ok"] and any(e.get("grupo") == "auto" for e in p.pistas["efectos"]):
+            self.ejecutar("golpes_al_ritmo", {})
+        if r["ok"]:
+            self.ejecutar("preview", {})
+        return ""
 
     def _videos(self):
         vids = [a for a in self.adjuntos if a.lower().endswith(EXT_VIDEO)]
@@ -1122,6 +1242,13 @@ class AgenteEditor:
                     self.notas.append(f"en la revisión pensé en quitar el texto «{el.get('texto')}», pero lo dejé: "
                                       "dímelo tú si sobra")
                     continue
+            if revision and op in ("quitar", "editar") and self._grupo(a.get("id")) == "final":
+                continue                                   # la palabra final grande y de 2 s+ es regla fija
+            if revision and op in ("quitar", "editar") and self._es_rafaga(a.get("id")):
+                if not any("ráfaga" in n for n in self.notas):
+                    self.notas.append("en la revisión pensé en tocar la ráfaga del clímax, pero la dejé: en el "
+                                      "estilo AMV va siempre (dime «quita la ráfaga» si no la quieres)")
+                continue
             if op == "editar":
                 self.ejecutar("editar_elemento", {"id": a.get("id"), "campos": a.get("campos") or {}})
             elif op == "quitar":
@@ -1230,7 +1357,7 @@ class AgenteEditor:
                + (f" · {len(rechazadas)} intento(s) rechazado(s) sin respuesta" if rechazadas else "")
                + f"\n🔋 Gratis hoy: {cuotas.resumen(CB.modelos())}")
         lineas.append(pie)
-        opciones = []
+        opciones = list(self._opciones)
         if self._video_turno and _es_preview(self._video_turno):
             opciones = [{"texto": "✅ Me gusta, haz el render final", "valor": "Me gusta, haz el render final",
                          "accion": None},
@@ -1311,8 +1438,13 @@ def _describir(hechos, p=None):
                 out.append("Quité la música.")
             elif r.get("cancion"):
                 t = f"Música: {r['cancion']}"
-                if a.get("alinear_drop_a_segundo") is not None and not r.get("aviso"):
+                if a.get("alinear_drop_a_segundo") is not None and not r.get("aviso") and not r.get("tramo_que"):
                     t += f", con el drop en el segundo {_s(a['alinear_drop_a_segundo'])}"
+                if r.get("tramo_que"):
+                    from tools.cancion import mmss
+                    t += (f"; usé del {mmss(r['tramo_desde'])} al {mmss(r['tramo_hasta'])}, {r['tramo_que']}"
+                          + (f", con el clímax en el segundo {_s(r['climax_en_linea'])} del edit"
+                             if r.get("climax_en_linea") is not None else ""))
                 if a.get("ducking", True):
                     t += " (baja cuando hablan)"
                 out.append(t + "." + (f" Ojo: {r['aviso']}." if r.get("aviso") else ""))
@@ -1386,6 +1518,9 @@ def _describir(hechos, p=None):
                        + "." + (f" Ojo: {r['aviso']}." if r.get("aviso") else ""))
         elif nombre == "mover_clip":
             out.append("Cambié el orden de los clips.")
+        elif nombre == "bajar_musica":
+            out.append(f"Bajé el audio de YouTube: «{r.get('nombre')}» (guardado en musica/)." if not r.get("ya_estaba")
+                       else f"Usé «{r.get('nombre')}», que ya estaba en musica/.")
         elif nombre == "acomodar_textos":
             nom = {"arriba": "arriba", "abajo": "abajo", "centro": "al centro"}
             for m in r.get("movidos") or []:
@@ -1473,6 +1608,47 @@ def _dur_frase(texto, dur):
 def _nombro_cancion(pedido):
     x = _n(pedido)
     return bool(re.search(r"\b(cancion|tema|rola|song|de [a-z]+ [a-z]+$)\b", x)) or ".mp3" in x or ".m4a" in x
+
+
+ESTILOS_EDIT = ("amv", "cinematico", "mezcla")
+PALABRAS_ESTILO = {"amv": "estilo B: AMV épico de alta energía", "cinematico": "estilo A: cinemático emocional",
+                   "mezcla": "mezcla como los dos: estilo A en lo hablado y estilo B en la acción"}
+
+
+def _estilo_pedido(texto):
+    """El estilo que el usuario ya dijo en su mensaje (amv / cinematico / mezcla) o None."""
+    x = _n(texto)
+    if re.search(r"\b(mezcla|mezclado|como los dos|los dos estilos|ambos)\b", x):
+        return "mezcla"
+    if re.search(r"\b(amv|epic[oa]s?|hype|energia|energetic[oa]|phonk|estilo b|alta energia|peleas? epic)", x):
+        return "amv"
+    if re.search(r"\b(cinemat\w*|emocional|triste|frases|estilo a|melancolic\w*|motivacional)", x):
+        return "cinematico"
+    return None
+
+
+def _proponer_estilo(mapa):
+    """-> (estilo, razón corta) según lo que tiene el video."""
+    tipo, amb = _n(mapa.get("tipo")), _n(mapa.get("ambiente"))
+    tipos = [_n(m.get("tipo")) for m in mapa.get("momentos") or []]
+    accion = sum(t in ("golpe", "kill", "epico", "clutch", "muerte") for t in tipos)
+    dialogo = sum(t == "dialogo" for t in tipos) + min(4, len(mapa.get("frases") or []) // 6)
+    que = mapa.get("resumen") or ""
+    if tipo in ("anime", "deporte") and accion >= 2 or "pelea" in _n(que) or accion >= 4:
+        if dialogo >= 4 and amb in ("triste", "epico", "misterio"):
+            return "mezcla", f"Tiene acción ({accion} momentos fuertes) y también diálogo"
+        return "amv", "Es una pelea con mucha acción" if ("pelea" in _n(que) or tipo == "anime") else \
+            f"Tiene mucha acción ({accion} momentos fuertes)"
+    if tipo in ("pelicula", "serie", "charla") or dialogo >= 4 or amb in ("triste", "calmado"):
+        return "cinematico", "Tiene diálogo y es emotivo" if amb in ("triste", "calmado") else "Tiene mucho diálogo"
+    if tipo == "gameplay":
+        return "amv", "Es gameplay con acción"
+    return "amv", "Por lo que vi, le va bien un ritmo con energía"
+
+
+def letra_es_generado(ruta):
+    from tools import letra
+    return letra.es_beat_generado(ruta)
 
 
 def _pidio_beat(pedido):

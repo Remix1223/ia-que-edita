@@ -16,10 +16,17 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 
 import requests
 
 from tools import cuotas
+
+try:                                   # las claves del .env, aunque nadie más lo haya cargado todavía
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+except Exception:  # noqa: BLE001
+    pass
 
 ORDEN = ["gemini-flash-latest", "gemini-flash-lite-latest", "openai/gpt-oss-120b", "qwen/qwen3.8-27b",
          "openai/gpt-oss-20b"]

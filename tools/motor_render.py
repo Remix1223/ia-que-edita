@@ -263,7 +263,9 @@ def construir(p: Proyecto, escala=1.0, fps=None):
     est = p.d.get("estilo_subtitulos") or {}
     if p.pistas["subtitulos"] and est.get("animado") == "letra":     # letra palabra por palabra, animada
         from tools import texto_animado as TA
-        lista = TA.secuencia_letra([{"texto": s["texto"], "en": s["en"], "dur": s["dur"]} for s in p.pistas["subtitulos"]],
+        negro = min([e["en"] for e in p.pistas["efectos"] if e["tipo"] == "fundido_negro"] + [total])
+        lista = TA.secuencia_letra([{"texto": s["texto"], "en": s["en"], "dur": min(s["dur"], negro - s["en"])}
+                                    for s in p.pistas["subtitulos"] if s["en"] < negro - 0.1],   # el final va limpio
                                    W, H, fps, cache, total, est.get("tamano", "grande"), est.get("golpes") or ())
         k = entrada(["-f", "concat", "-safe", "0", "-i", str(lista)])
         alto = int(H * 0.42) // 2 * 2

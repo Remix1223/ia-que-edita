@@ -18,7 +18,7 @@ from pathlib import Path
 
 CACHE = Path(tempfile.gettempdir()) / "luna_letra"
 MODELO = os.getenv("LUNA_WHISPER_LOCAL", "small")      # ya descargado en la caché de huggingface
-VERSION = 2
+VERSION = 3
 MIN_PALABRAS = 4
 MIN_PROB = 0.45
 MAX_NO_VOZ = 0.6
@@ -92,6 +92,12 @@ def palabras(ruta, idioma=None, progreso=None, desde=0.0, dur=None) -> dict:
     audio = audio[a: a + int(dur * 16000)] if dur else audio[a:]
     segs, inf = _cargar().transcribe(audio, language=idioma, word_timestamps=True, vad_filter=True,
                                      condition_on_previous_text=False, beam_size=1)
+    segs = list(segs)
+    if sum(len(s.words or []) for s in segs) < MIN_PALABRAS * 2:
+        # el detector de voz (VAD) a veces tira las voces CANTADAS con música encima: se escucha todo
+        segs, inf = _cargar().transcribe(audio, language=idioma, word_timestamps=True, vad_filter=False,
+                                         condition_on_previous_text=False, beam_size=1)
+        segs = list(segs)
     out, total, descartadas = [], 0, 0
     for s in segs:
         for w in s.words or []:

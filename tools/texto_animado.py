@@ -23,7 +23,7 @@ NEON = {"amarillo": (255, 214, 30), "naranja": (255, 120, 10), "rojo": (255, 30,
         "rosa": (255, 60, 200), "azul": (40, 140, 255), "verde": (40, 255, 120), "morado": (170, 60, 255),
         "dorado": (255, 190, 60)}
 TAM = {"chico": 0.045, "mediano": 0.075, "grande": 0.11, "gigante": 0.16}
-VERSION = 6          # súbelo si cambia el dibujo (invalida la caché de cuadros)
+VERSION = 7          # súbelo si cambia el dibujo (invalida la caché de cuadros)
 # palabras clave: la fuente cambia con la emoción (sección 3, estilo A del prompt)
 FUENTE_EMOCION = {"fuerte": "anton", "solemne": "cinzel", "poetica": "pacifico"}
 COLOR_EMOCION = {"fuerte": "rojo", "solemne": "amarillo", "poetica": "rojo"}
@@ -42,15 +42,17 @@ GIGANTE_MAX = 0.34          # …pero la letra nunca más alta que 34 % del anch
 
 def tam_px(texto, W, tamano, fuente):
     """Tamaño de letra en píxeles. «gigante» se ajusta al texto para llenar ~85 % del ancho (no un tamaño fijo)."""
-    if tamano != "gigante":
+    if tamano not in ("gigante", "letra"):
         return max(18, int(W * TAM.get(tamano, 0.11)))
-    lo, hi = int(W * 0.05), int(W * GIGANTE_MAX)
+    # «letra»: cada palabra de la canción grande (~62 % del ancho); «gigante»: ~85 % (palabras en un golpe)
+    ancho_obj, tope = (GIGANTE_ANCHO, GIGANTE_MAX) if tamano == "gigante" else (0.62, 0.22)
+    lo, hi = int(W * 0.05), int(W * tope)
     while hi - lo > 2:                                   # búsqueda binaria del tamaño más grande que entra
         mid = (lo + hi) // 2
         f = _fuente(fuente, mid)
         lineas = _lineas(texto, f, W * 0.86)
         alto = len(lineas) * mid * 1.18
-        if max(f.getlength(li) for li in lineas) <= W * GIGANTE_ANCHO and alto <= W * 0.75:
+        if max(f.getlength(li) for li in lineas) <= W * ancho_obj and alto <= W * 0.75:
             lo = mid
         else:
             hi = mid
@@ -334,7 +336,7 @@ def secuencia_letra(palabras, W, H, fps, carpeta: Path, total, tamano="gigante",
         txt = _partir(pw["texto"])
         txt = txt.upper() if look["mayus"] else txt
         golpe = any(abs(g - en) <= 0.12 for g in golpes)
-        tam = "gigante" if golpe else tamano
+        tam = "gigante" if golpe else ("letra" if tamano in ("grande", "gigante", "letra") else tamano)
         tt = {"texto": txt, "dur": dur, "tamano": tam, "color": look["color"], "fuente": look["fuente"],
               "estilo": look["estilo"], "animacion": "neon" if look["estilo"] == "neon" else "pop", "corto": True}
         cs = _recortar(cuadros(tt, W, fps), dur)

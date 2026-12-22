@@ -12,13 +12,14 @@ Los beats que genera Luna (tools/ritmos.py) son instrumentales: ni se transcribe
 """
 import hashlib
 import json
+import re
 import os
 import tempfile
 from pathlib import Path
 
 CACHE = Path(tempfile.gettempdir()) / "luna_letra"
 MODELO = os.getenv("LUNA_WHISPER_LOCAL", "small")      # ya descargado en la caché de huggingface
-VERSION = 3
+VERSION = 11
 MIN_PALABRAS = 4
 MIN_PROB = 0.45
 MAX_NO_VOZ = 0.6
@@ -73,12 +74,41 @@ def _afinar_inicios(ws, audio, desde):
         previo = w["t1"] - desde
 
 
-def palabras(ruta, idioma=None, progreso=None, desde=0.0, dur=None) -> dict:
-    """Palabras con tiempos (segundos DE LA CANCIÓN). desde/dur: solo ese tramo (más rápido)."""
+def _juntar(segs, desde, max_no_voz, pistas):
+    """Palabras que pasan los filtros. pistas = palabras del título («gold»): si Whisper oye algo que empieza igual
+    («Goldhorn») se acepta como esa palabra, aunque dude (es el grito del estribillo)."""
+    out, total = [], 0
+    for s in segs:
+        for w in s.words or []:
+            total += 1
+            txt = w.word.strip()
+            limpio = re.sub(r"[^a-z]", "", txt.lower())
+            pista = next((p for p in pistas if len(p) >= 3 and limpio.startswith(p) and len(limpio) <= len(p) + 5), None)
+            ok = txt and s.no_speech_prob <= max_no_voz and (w.probability or 0) >= MIN_PROB
+            if pista and not ok and s.no_speech_prob <= 0.95:
+                txt, ok = pista.capitalize() + "!", True
+            if ok:
+                out.append({"w": txt, "t0": round(w.start + desde, 3), "t1": round(w.end + desde, 3),
+                            "p": round(w.probability, 2)})
+    return out, total
+
+
+def _rellenar(base, otras, desde, largo, hueco=1.2):
+    """base + las palabras de «otras» que caen en huecos de más de «hueco» s sin palabras en base."""
+    bordes = [desde - 99] + [w["t0"] for w in base] + [desde + largo + 99]
+    huecos = [(a, b) for a, b in zip(bordes, bordes[1:]) if b - a >= hueco]
+    extra = [w for w in otras if any(a + 0.3 <= w["t0"] <= b - 0.3 for a, b in huecos)]
+    return sorted(base + extra, key=lambda w: w["t0"])
+
+
+def palabras(ruta, idioma=None, progreso=None, desde=0.0, dur=None, pistas=()) -> dict:
+    """Palabras con tiempos (segundos DE LA CANCIÓN). desde/dur: solo ese tramo (más rápido).
+    pistas: palabras del título de la canción (ayudan a no perder el grito del estribillo)."""
+    pistas = tuple(sorted({re.sub(r"[^a-z]", "", str(p).lower()) for p in pistas} - {""}))
     if es_beat_generado(ruta):
         return {"hay_voz": False, "palabras": [], "motivo": "es un beat instrumental generado por Luna"}
     st = os.stat(ruta)
-    clave = hashlib.sha1(f"{os.path.abspath(ruta)}|{st.st_mtime_ns}|{st.st_size}|{idioma}|{desde}|{dur}|{MODELO}|{VERSION}"
+    clave = hashlib.sha1(f"{os.path.abspath(ruta)}|{st.st_mtime_ns}|{st.st_size}|{idioma}|{desde}|{dur}|{MODELO}|{VERSION}|{pistas}"
                          .encode()).hexdigest()[:16]
     CACHE.mkdir(parents=True, exist_ok=True)
     cache = CACHE / f"{clave}.json"
@@ -91,23 +121,28 @@ def palabras(ruta, idioma=None, progreso=None, desde=0.0, dur=None) -> dict:
     a = int(max(0.0, desde) * 16000)
     audio = audio[a: a + int(dur * 16000)] if dur else audio[a:]
     segs, inf = _cargar().transcribe(audio, language=idioma, word_timestamps=True, vad_filter=True,
-                                     condition_on_previous_text=False, beam_size=1)
-    segs = list(segs)
-    if sum(len(s.words or []) for s in segs) < MIN_PALABRAS * 2:
-        # el detector de voz (VAD) a veces tira las voces CANTADAS con música encima: se escucha todo
-        segs, inf = _cargar().transcribe(audio, language=idioma, word_timestamps=True, vad_filter=False,
-                                         condition_on_previous_text=False, beam_size=1)
-        segs = list(segs)
-    out, total, descartadas = [], 0, 0
-    for s in segs:
-        for w in s.words or []:
-            total += 1
-            ok = s.no_speech_prob <= MAX_NO_VOZ and (w.probability or 0) >= MIN_PROB and w.word.strip()
-            if ok:
-                out.append({"w": w.word.strip(), "t0": round(w.start + desde, 3), "t1": round(w.end + desde, 3),
-                            "p": round(w.probability, 2)})
-            else:
-                descartadas += 1
+                                     condition_on_previous_text=False, beam_size=1, temperature=0.0)
+    out, total = _juntar(list(segs), desde, MAX_NO_VOZ, pistas)
+    # el detector de voz (VAD) y la «probabilidad de que no haya voz» de Whisper tiran partes CANTADAS con música
+    # encima (a veces justo el grito del estribillo). Se vuelve a escuchar SOLO cada hueco (> 1,2 s sin palabras),
+    # sin VAD, en trozos de hasta 8 s (con ventanas largas Whisper a veces no devuelve nada). Liviano: solo lo que falta.
+    largo = len(audio) / 16000
+    bordes = [0.0] + [w["t0"] - desde for w in out] + [largo]
+    huecos = [(max(0.0, a - 0.5), min(largo, b + 0.3)) for a, b in zip(bordes, bordes[1:]) if b - a >= 1.2]
+    extra, n2 = [], 0
+    for a, b in huecos:
+        t = a
+        while t < b - 0.4:
+            fin = min(b, t + 8.0)                     # 8 s: con ventanas más largas sale vacío
+            sg, _i = _cargar().transcribe(audio[int(t * 16000): int(fin * 16000)], language=idioma,
+                                          word_timestamps=True, vad_filter=False, condition_on_previous_text=False,
+                                          beam_size=1, temperature=0.0, no_speech_threshold=None)   # que no los tire él solo
+            ws, n = _juntar(list(sg), desde + t, 0.9, pistas)
+            n2 += n
+            extra += [w for w in ws if all(abs(w["t0"] - v["t0"]) > 0.15 for v in extra)]
+            t = fin
+    out = _rellenar(out, extra, desde, largo)
+    total = max(total, n2)
     _afinar_inicios(out, audio, desde)
     hay = len(out) >= MIN_PALABRAS
     r = {"hay_voz": hay, "palabras": out if hay else [], "idioma": inf.language,

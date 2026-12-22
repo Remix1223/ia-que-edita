@@ -222,6 +222,11 @@ class AgenteEditor:
             mapa = self._mapa(ruta)
             if not mapa.get("avisos"):            # un análisis incompleto (p. ej. Gemini saturado) no se guarda:
                 cache.write_text(_json(mapa), encoding="utf-8")   # la próxima vez se vuelve a intentar
+        # qué juego es (con lo que ya hay: análisis, nombre, resumen, lo que dice): 0 peticiones
+        from tools import gameplay as GP
+        mapa["juego_detectado"] = j = GP.detectar_juego(mapa, Path(ruta).stem)
+        if j["juego"] not in ("otro", "ninguno"):
+            mapa["juego"] = j["juego"]                  # lo usa prompt_luna para mandar la subsección del juego
         self.mapas[ruta] = mapa
         if ruta not in self.adjuntos:
             self.adjuntos.append(ruta)
@@ -826,7 +831,8 @@ class AgenteEditor:
         """El mapa del video recortado para que quepa (momentos, escenas, picos, frases)."""
         m = {k: mapa.get(k) for k in ("duracion", "orientacion", "tipo", "juego", "ambiente", "resumen", "hay_voz",
                                       "mejor_gancho") if mapa.get(k) not in (None, "")}
-        m["momentos"] = [{"de": x["inicio"], "a": x["fin"], "que": x.get("que_pasa"), "intensidad": x.get("intensidad")}
+        m["momentos"] = [{"de": x["inicio"], "a": x["fin"], "que": x.get("que_pasa"), "intensidad": x.get("intensidad"),
+                          "tipo": x.get("tipo")}
                          for x in sorted(mapa.get("momentos") or [], key=lambda x: -(x.get("intensidad") or 0))][:12]
         m["aburrido_o_negro"] = (mapa.get("aburrido") or [])[:10]
         m["cambios_de_escena"] = (mapa.get("cambios_de_escena") or [])[:40]

@@ -173,15 +173,15 @@ PROMPT_VIDEO = """Eres un editor profesional de videos virales (TikTok, Reels, S
 Responde SOLO un JSON válido con esta forma exacta:
 {
  "tipo": "gameplay|anime|pelicula|charla|meme|deporte|podcast|tutorial|vlog|receta|producto|viaje|concierto|evento|educativo|otro",
- "juego": "minecraft|fortnite|roblox|free fire|gta|call of duty|valorant|league of legends|fifa|among us|otro|ninguno",
+ "juego": "minecraft|fortnite|roblox|free fire|gta|call of duty|valorant|counter strike|fnaf|terror|league of legends|fifa|among us|otro|ninguno",
  "ambiente": "accion|epico|gracioso|calmado|triste|misterio",
  "resumen": "una frase corta en español de lo que pasa",
  "hay_voz": true/false (si alguien habla o narra),
  "idioma": "es|en|otro|ninguno",
  "momentos": [{"inicio": segundos, "fin": segundos, "que_pasa": "corto", "intensidad": 1-10,
-               "tipo": "kill|muerte|clutch|gracioso|epico|construccion|exploracion|dialogo|golpe|aburrido",
+               "tipo": "kill|muerte|clutch|gracioso|epico|construccion|exploracion|dialogo|golpe|susto|victoria|aburrido",
                "emocion": "rabia|determinacion|alegria|tristeza|miedo|sorpresa|ninguna (la de las caras)"}],
- "aburrido": [[inicio, fin], ...] (menús, cargas, AFK, caminar sin nada, silencios largos),
+ "aburrido": [[inicio, fin, "menu|carga|inventario|caminar|silencio|afk"], ...] (lo que sobra en un edit),
  "mejor_gancho": segundos (el momento más fuerte para abrir el video y que no hagan scroll),
  "musica_sugerida": {"generos": ["phonk|trap|electro|dembow|bachata|lofi", ...], "por_que": "corto"},
  "titulo": "título corto y llamativo en español",
@@ -221,7 +221,7 @@ def _juntar(partes) -> dict:
             momentos.append(m)
         for par in d.get("aburrido") or []:
             try:
-                aburrido.append([float(par[0]) + desde, float(par[1]) + desde])
+                aburrido.append([float(par[0]) + desde, float(par[1]) + desde] + [str(x) for x in par[2:3]])
             except (TypeError, ValueError, IndexError):
                 continue
         voto[(d.get("tipo"), d.get("juego"), d.get("ambiente"))] += len(d.get("momentos") or []) + 1

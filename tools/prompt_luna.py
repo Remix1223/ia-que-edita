@@ -38,7 +38,7 @@ Nunca digas que algo salió bien si no lo sabes: la app te dirá qué se pudo ha
 
 # palabras clave -> subsección del prompt del usuario (título tal cual empieza en el archivo)
 JUEGOS = {"minecraft": "Minecraft", "roblox": "Roblox", "fortnite": "Fortnite", "free fire": "Fortnite",
-          "valorant": "Fortnite", "call of duty": "Fortnite", "gta": "GTA", "fnaf": "Juegos de terror",
+          "valorant": "Fortnite", "call of duty": "Fortnite", "counter strike": "Fortnite", "gta": "GTA", "fnaf": "Juegos de terror",
           "terror": "Juegos de terror", "horror": "Juegos de terror"}
 
 

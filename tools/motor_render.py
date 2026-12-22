@@ -352,6 +352,16 @@ def construir(p: Proyecto, escala=1.0, fps=None):
             g.append("".join(f"[fp{i}]" for i in range(n)) + f"concat=n={n}:v=1:a=0[fo]")
         cv = "fo"
 
+    # --- motion graphics (estilo C): UNA capa de Remotion para todo el video, encima de los efectos ---------
+    graficos = [dict(e, t0=e["en"], t1=e["en"] + e["dur"]) for e in p.pistas.get("graficos") or [] if e["en"] < total]
+    if graficos:
+        from tools import motion as MO
+        lista = MO.capa([{k: v for k, v in e.items() if k not in ("id", "en", "dur")} for e in graficos], W, H, fps, cache)
+        k = entrada(["-f", "concat", "-safe", "0", "-i", str(lista)])
+        g.append(f"[{k}:v]format=rgba,setpts=PTS-STARTPTS[mg]")
+        g.append(f"[{cv}][mg]overlay=x=0:y=0:eof_action=pass[mgo]")
+        cv = "mgo"
+
     # --- stickers -----------------------------------------------------------------------------------------
     for j, s in enumerate(p.pistas["stickers"]):
         if not Path(s["ruta"]).is_file():

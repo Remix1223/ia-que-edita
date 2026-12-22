@@ -827,6 +827,8 @@ class AgenteEditor:
                       "fundido_negro": None}.get(e["tipo"], None)
             if nombre:
                 ev.append((e["en"], nombre, 4, "accion"))
+        for g_ in p.pistas.get("graficos") or []:
+            ev.append((max(0.0, g_["en"] - 0.08), "whoosh" if g_["tipo"] != "junto" else "pop", 4, "texto"))
         raf = [x for c, x, _y in pos if c.get("grupo") == "rafaga"]
         if raf:
             ev.append((min(raf), "golpe", 5, "accion"))
@@ -1024,6 +1026,100 @@ class AgenteEditor:
         self.ejecutar("final", {"palabra": titulo, "color": "dorado", "fuente": "playfair", "animacion": "fundido"})
         self.ejecutar("sfx", {"volumen": 0.8})
         return hecho
+
+    def _palabras_habla(self, ruta):
+        """Lo que dice la persona, con tiempos del video original. Groq Whisper (con caché) o, si no, Whisper local."""
+        from tools import editor_video as ED
+        try:
+            ws = ED.transcribir(ruta, self._estado)
+            if ws:
+                return ws
+        except Exception as e:  # noqa: BLE001
+            _log(f"transcribir (Groq) falló: {e}")
+        from tools import letra
+        return letra.palabras(ruta, None, self._estado).get("palabras") or []
+
+    def _palabras_linea(self):
+        """Palabras dichas, en segundos de la LÍNEA DE TIEMPO (con la velocidad de cada clip)."""
+        p = self._p()
+        cache, out = {}, []
+        for c, x, _y in p.posiciones():
+            m = p.d["medios"][c["medio"]]
+            if not m.get("audio") or c.get("grupo") == "apertura":
+                continue
+            if m["ruta"] not in cache:
+                cache[m["ruta"]] = self._palabras_habla(m["ruta"])
+            vel = c.get("velocidad", 1.0)
+            for w in cache[m["ruta"]]:
+                if c["desde"] <= w["t0"] < c["hasta"] - 0.05:
+                    out.append({"w": w["w"], "t0": round(x + (w["t0"] - c["desde"]) / vel, 3),
+                                "t1": round(x + (min(w["t1"], c["hasta"]) - c["desde"]) / vel, 3)})
+        return sorted(out, key=lambda w: w["t0"])
+
+    def h_quitar_silencios(self, minimo=0.5):
+        """Quita silencios (> minimo s), muletillas («eh», «este…») y palabras repetidas («que que») de los clips."""
+        from tools import limpieza as LZ
+        p = self._p()
+        quitar = []
+        sil_cache, pal_cache = {}, {}
+        for c, x, _y in p.posiciones():
+            m = p.d["medios"][c["medio"]]
+            if not m.get("audio"):
+                continue
+            r = m["ruta"]
+            if r not in sil_cache:
+                sil_cache[r] = LZ.silencios(r, minimo=float(minimo))[0]
+                pal_cache[r] = LZ.cortes_muletillas(self._palabras_habla(r))
+            vel = c.get("velocidad", 1.0)
+            for a, b, que in [(a, b, "silencio") for a, b in sil_cache[r]] + [(a, b, "muletilla") for a, b in pal_cache[r]]:
+                a, b = max(a, c["desde"]), min(b, c["hasta"])
+                if b - a >= 0.12:
+                    quitar.append((round(x + (a - c["desde"]) / vel, 3), round(x + (b - c["desde"]) / vel, 3), que))
+        quitar.sort()
+        antes = p.duracion()
+        hechos = {"silencio": 0, "muletilla": 0}
+        for a, b, que in reversed(quitar):                  # de atrás para adelante: los segundos de antes no cambian
+            if b - a < 0.12 or p.duracion() - (b - a) < 1.0:
+                continue
+            try:
+                p.quitar_tramo(a, b)
+                hechos[que] += 1
+            except ErrorEdicion:
+                continue
+        return {"silencios": hechos["silencio"], "muletillas": hechos["muletilla"],
+                "segundos": round(antes - p.duracion(), 1), "duracion_total": round(p.duracion(), 2)}
+
+    def h_plantilla_motion(self):
+        """Reglas fijas de plantillas/motion_youtuber.json: sin silencios ni trabas, y de lo que DICE la persona
+        salen los motion graphics (Remotion): palabras clave con icono a pantalla completa, números gigantes, listas
+        en ramas y palabras junto a la persona; con un SFX en cada gráfico."""
+        from tools import motion as MO
+        p = self._p()
+        r = self.ejecutar("quitar_silencios", {})
+        palabras = self._palabras_linea()
+        if len(palabras) < 4:
+            raise ErrorEdicion("no entendí casi nada de lo que dice la persona: sin eso no puedo sacar los gráficos")
+        esc = MO.escenas(palabras, p.duracion())
+
+        def poner():
+            p.pistas["graficos"] = [{"id": _id_corto("g"), "en": e["t0"], "dur": round(e["t1"] - e["t0"], 3),
+                                     **{k: v for k, v in e.items() if k not in ("t0", "t1")}} for e in esc]
+        p._cambiar("motion graphics", poner)
+        # textos «gigantes» del plan que caen en un gráfico de pantalla completa: sobran (el gráfico ya lo dice)
+        for t in list(p.pistas["texto"]):
+            if t.get("grupo") is None and any(g["en"] - 0.2 < t["en"] < g["en"] + g["dur"] and g["tipo"] != "junto"
+                                              for g in p.pistas["graficos"]):
+                p.pistas["texto"].remove(t)
+        p.guardar()
+        self.ejecutar("sfx", {"volumen": 0.85})
+        tipos = {}
+        for e in esc:
+            tipos[e["tipo"]] = tipos.get(e["tipo"], 0) + 1
+        pantalla = sum(e["t1"] - e["t0"] for e in esc if e["tipo"] != "junto")
+        return {"graficos": len(esc), "tipos": tipos, "pantalla": round(100 * pantalla / max(0.1, p.duracion())),
+                "iconos": sorted({e["icono"] for e in esc if e.get("icono")} |
+                                 {i["icono"] for e in esc for i in e.get("items") or [] if i.get("icono")}),
+                "silencios": r.get("silencios", 0) if r["ok"] else 0, "muletillas": r.get("muletillas", 0) if r["ok"] else 0}
 
     def h_efecto(self, tipo, inicio, dur=None, intensidad=1.0):
         t = ALIAS_EFECTO.get(str(tipo).lower(), str(tipo).lower())
@@ -1440,14 +1536,25 @@ class AgenteEditor:
         self._estado("Luna está planeando el edit…")
         plan = self._ia(PL.componer(partes) + "\n" + CONTRATO_PLAN, usuario, 3500)
         self._estilo_turno = _estilo_pedido(pedido)
-        if self._estilo_turno in ("viaje", "vlog", "motion") and not re.search(r"horizontal|16:9|youtube|apaisad",
+        if self._estilo_turno in ("viaje", "vlog", "motion") and not re.search(r"horizontal|16:9|\byoutube\b|apaisad",
                                                                               _n(pedido)):
             plan["formato"] = "vertical"                     # las plantillas C/D/E son de Reels/TikTok (9:16)
-            if self._estilo_turno in ("viaje", "vlog") and not re.search(r"desenfoc|borros|fondo", _n(pedido)):
-                plan["relleno"] = "recorte" if self._estilo_turno == "viaje" else "seguir"   # llenan la pantalla
+            if not re.search(r"desenfoc|borros|fondo", _n(pedido)):            # llenan la pantalla
+                plan["relleno"] = "recorte" if self._estilo_turno == "viaje" else "seguir"
+            if self._estilo_turno == "motion":
+                # los gráficos ya muestran las palabras: sin textos gigantes del plan ni subtítulos (salvo que los pida)
+                plan["textos"] = []
+                if not re.search(r"\b(\d+\s*(s|seg|segundos|min|minutos)|corto|resumen|solo lo mejor)\b", _n(pedido)):
+                    # la charla entera (el código quita silencios y trabas): recortar a trozos pierde lo que explica
+                    plan["clips"] = [{"archivo": i + 1, "desde": 0.0, "hasta": float(m.get("duracion") or 0) or None}
+                                     for i, (_v, m) in enumerate(mapas)]
+                if not re.search(r"subtitul", _n(pedido)):
+                    plan.pop("subtitulos", None)
         self._aplicar_plan(plan, [v for v, _m in mapas])
         if self.proyecto is not None and self._estilo_turno == "vlog":
             self.ejecutar("plantilla_vlog", {})
+        if self.proyecto is not None and self._estilo_turno == "motion":
+            self.ejecutar("plantilla_motion", {})
         if self.proyecto is not None and self._estilo_turno == "viaje":
             fin_ = plan.get("final") if isinstance(plan.get("final"), dict) else {}
             self.ejecutar("plantilla_viaje", {"titulo": fin_.get("palabra")})
@@ -1900,6 +2007,17 @@ def _describir(hechos, p=None):
                 out.append(f"Efectos de sonido (hechos por código, sin derechos): {r.get('total')} en total — "
                            f"{r.get('cortes')} en cortes, {r.get('textos')} en textos, {r.get('acciones')} en acciones"
                            + (", uno en el final" if r.get("final") else "") + f" ({', '.join(r.get('sonidos') or [])}).")
+        elif nombre == "quitar_silencios":
+            if r.get("segundos"):
+                out.append(f"Quité {r.get('silencios')} silencio(s) y {r.get('muletillas')} muletilla(s)/traba(s): "
+                           f"{r.get('segundos')} s menos.")
+        elif nombre == "plantilla_motion":
+            nom = {"tarjeta": "palabra clave a pantalla completa", "numero": "número gigante", "lista": "lista en ramas",
+                   "junto": "palabra junto a la persona"}
+            partes = [f"{n} {nom.get(t, t)}" for t, n in (r.get("tipos") or {}).items()]
+            out.append(f"Motion graphics (Remotion) sacados de lo que dices: {', '.join(partes)}; tapan ~{r.get('pantalla')} % "
+                       f"del video con fondo animado" + (f"; iconos: {', '.join(r['iconos'])}" if r.get("iconos") else "")
+                       + ".")
         elif nombre == "plantilla_viaje":
             if r.get("paneles"):
                 out.append(f"Apertura: {r['paneles']} paneles verticales que entran uno a uno ({_s(r.get('apertura'))}) "

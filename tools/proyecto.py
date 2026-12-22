@@ -126,7 +126,7 @@ class Proyecto:
         datos = {"version": VERSION, "nombre": nombre or slug, "creado": time.strftime("%Y-%m-%d %H:%M:%S"),
                  "formato": formato, "relleno": relleno, "fps": int(fps), "medios": {},
                  "pistas": {"video": [], "texto": [], "musica": [], "efectos": [], "stickers": [],
-                            "subtitulos": [], "sfx": []},
+                            "subtitulos": [], "sfx": [], "graficos": []},
                  "estilo_subtitulos": {}}
         p = cls(datos, carpeta)
         p.guardar()
@@ -142,7 +142,7 @@ class Proyecto:
         if not r.is_file():
             raise ErrorEdicion(f"no existe el proyecto «{ruta_o_nombre}»")
         datos = json.loads(r.read_text(encoding="utf-8"))
-        for k in ("video", "texto", "musica", "efectos", "stickers", "subtitulos", "sfx"):
+        for k in ("video", "texto", "musica", "efectos", "stickers", "subtitulos", "sfx", "graficos"):
             datos.setdefault("pistas", {}).setdefault(k, [])
         return cls(datos, r.parent)
 
@@ -430,7 +430,7 @@ class Proyecto:
             # lo que viene después se corre lo que de verdad se acortó el video (si se perdió una
             # transición, el video se acorta un poco menos que b - a)
             corrido = total - self.duracion()
-            for pista in ("texto", "efectos", "stickers", "subtitulos", "sfx"):
+            for pista in ("texto", "efectos", "stickers", "subtitulos", "sfx", "graficos"):
                 quedan = []
                 for it in self.pistas[pista]:
                     i0, i1 = it["en"], it["en"] + it["dur"]
@@ -495,7 +495,7 @@ class Proyecto:
                 [c for c in despues if self.largo_clip(c) >= 0.1]
             corrido = self.duracion() - total                # si se perdió alguna transición
             if abs(corrido) > 0.005:
-                for pista in ("texto", "efectos", "stickers", "subtitulos", "musica", "sfx"):
+                for pista in ("texto", "efectos", "stickers", "subtitulos", "musica", "sfx", "graficos"):
                     for it in self.pistas[pista]:
                         if it["en"] >= b - 1e-6:
                             it["en"] = round(it["en"] + corrido, 3)
@@ -687,7 +687,7 @@ class Proyecto:
             if not ids:
                 raise ErrorEdicion(f"no encontré video entre el {a:.2f} y el {b:.2f}s")
             corrido = (b - a) / f - (b - a)          # cuánto se alarga (+) o acorta (-) el tramo
-            for pista in ("texto", "efectos", "stickers", "subtitulos", "sfx"):
+            for pista in ("texto", "efectos", "stickers", "subtitulos", "sfx", "graficos"):
                 for it in self.pistas[pista]:
                     if it["en"] >= b - 0.01:
                         it["en"] = round(it["en"] + corrido, 3)

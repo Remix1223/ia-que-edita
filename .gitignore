@@ -22,3 +22,7 @@ videos_generados/
 
 # Contador de cuotas gratis de la IA (estado local)
 cuotas_ia.json
+
+# Canciones bajadas y efectos de sonido generados (se vuelven a bajar/generar)
+musica/
+sonidos/

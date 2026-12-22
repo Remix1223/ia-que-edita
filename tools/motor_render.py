@@ -396,7 +396,8 @@ def construir(p: Proyecto, escala=1.0, fps=None):
         if TA.animado(t):                            # neón, pop, parpadeo…: secuencia de cuadros dibujada en la PC
             k = entrada(["-f", "concat", "-safe", "0", "-i", str(TA.secuencia(t, W, fps, cache))])
             g.append(f"[{k}:v]format=rgba,setpts=PTS-STARTPTS+{_f(t['en'])}/TB[tx{j}]")
-            g.append(f"[{cv}][tx{j}]overlay=x=(W-w)/2:y={_y_texto(t['posicion'], H, centrar=True)}:eof_action=pass:"
+            yy = f"{int(t['y'] * H)}-h/2" if t.get("y") is not None else _y_texto(t["posicion"], H, centrar=True)
+            g.append(f"[{cv}][tx{j}]overlay=x=(W-w)/2:y={yy}:eof_action=pass:"
                      f"enable='between(t,{_f(t['en'])},{_f(t['en'] + t['dur'])})'[to{j}]")
             cv = f"to{j}"
             continue
@@ -408,7 +409,8 @@ def construir(p: Proyecto, escala=1.0, fps=None):
             fades = (f",fade=t=in:st=0:d={_f(fd)}:alpha=1,"
                      f"fade=t=out:st={_f(t['dur'] - fd)}:d={_f(fd)}:alpha=1")
         g.append(f"[{k}:v]format=rgba{fades},setpts=PTS-STARTPTS+{_f(t['en'])}/TB[tx{j}]")
-        g.append(f"[{cv}][tx{j}]overlay=x=(W-w)/2:y={_y_texto(t['posicion'], H)}:eof_action=pass:"
+        yy = f"{int(t['y'] * H)}-h/2" if t.get("y") is not None else _y_texto(t["posicion"], H)
+        g.append(f"[{cv}][tx{j}]overlay=x=(W-w)/2:y={yy}:eof_action=pass:"
                  f"enable='between(t,{_f(t['en'])},{_f(t['en'] + t['dur'])})'[to{j}]")
         cv = f"to{j}"
 

@@ -127,6 +127,8 @@ Si no es un cambio de edición, ops = [] y respondes en "respuesta"."""
 SISTEMA_REVISION = f"""Eres Luna revisando TU PROPIO preview como una editora exigente. Mira y escucha el video.
 Busca fallos concretos con su segundo: texto que tapa caras o no se lee, planos aburridos o repetidos, pantallas
 negras, cortes fuera de ritmo, efectos exagerados, gancho débil en los primeros 2 s, final sin cierre.
+La apertura con paneles verticales que entran uno a uno sobre NEGRO (estilo viaje) es a propósito: no es una
+pantalla negra ni bandas mal puestas.
 Los textos marcados «DETRÁS de la persona» van entre el fondo y la persona A PROPÓSITO (la persona los tapa
 en parte, como en los vlogs): no los muevas ni digas que tapan la cara.
 OJO: el video original puede traer textos o subtítulos QUEMADOS en la imagen. Esos NO son elementos del proyecto
@@ -749,7 +751,7 @@ class AgenteEditor:
         p = self._p()
         movidos = []
         for t in p.pistas["texto"]:
-            if t.get("grupo") in ("final", "hora") or t.get("detras"):   # el de detrás se cruza con la persona a propósito
+            if t.get("grupo") in ("final", "hora", "titulo") or t.get("detras"):   # el de detrás se cruza con la persona a propósito
                 continue
             self._estado(f"Mirando que «{t['texto'][:20]}» no tape caras…")
             pos, _n_caras = CA.posicion_libre(p, t)
@@ -893,6 +895,134 @@ class AgenteEditor:
             self.ejecutar("final", {"palabra": "good night", "color": "blanco", "fuente": "playfair",
                                     "animacion": "fundido"})
         self.ejecutar("sfx", {})
+        return hecho
+
+    def h_plantilla_viaje(self, titulo=None):
+        """Reglas fijas de plantillas/viaje_cinematico.json sobre lo que armó el plan: apertura con paneles verticales
+        que entran uno a uno, flash y título serif dorado a pantalla completa (con el clímax de la canción ahí),
+        rampas de velocidad, cortes al beat, color cálido, flashes y final con el título."""
+        from tools import apertura as AP
+        p = self._p()
+        W, H = p.tamano(1.0)
+        fps = p.d.get("fps", 30)
+        hecho = {}
+        # 1) rampas: el final de 1 de cada 3 clips se acelera x2 justo antes del corte («fiuu» al siguiente)
+        rampas = 0
+        for c, x, y in list(p.posiciones())[1::3]:
+            if y - x >= 1.4 and c.get("velocidad", 1.0) == 1.0:
+                try:
+                    p.velocidad_tramo(round(y - 0.5, 3), round(y - 0.02, 3), 2.0)
+                    rampas += 1
+                except ErrorEdicion:
+                    pass
+        hecho["rampas"] = rampas
+        # 2) apertura: un panel por clip (o momentos repartidos si hay pocos clips)
+        pos = p.posiciones()
+        momentos = [(p.d["medios"][c["medio"]]["ruta"], c["desde"] + min(0.3, (c["hasta"] - c["desde"]) / 3))
+                    for c, _x, _y in pos]
+        if len(momentos) < 7:
+            extra = []
+            for c, _x, _y in pos:
+                largo = c["hasta"] - c["desde"]
+                extra += [(p.d["medios"][c["medio"]]["ruta"], c["desde"] + largo * f) for f in (0.55, 0.85)
+                          if largo > 1.5]
+            momentos += extra
+        momentos = momentos[:7]
+        if len(momentos) >= 3:
+            ruta = AP.paneles(momentos, W, H, p.carpeta / "cache", fps=fps)
+            d = AP.duracion(len(momentos))
+
+            def meter():
+                mid = p.registrar_medio(str(ruta))
+                p.pistas["video"].insert(0, {"id": _id_corto("c"), "medio": mid, "desde": 0.0,
+                                             "hasta": round(p.d["medios"][mid]["dur"], 3), "velocidad": 1.0,
+                                             "volumen": 0.0, "grupo": "apertura"})
+                for pista in ("texto", "efectos", "stickers", "subtitulos", "sfx", "musica"):
+                    for it in p.pistas[pista]:
+                        it["en"] = round(it["en"] + d, 3)
+            p._cambiar("apertura con paneles", meter)
+            hecho["paneles"] = len(momentos)
+            hecho["apertura"] = d
+            # la canción: su clímax cae justo cuando se abre a pantalla completa
+            if p.pistas["musica"]:
+                m = p.pistas["musica"][0]
+                self.ejecutar("poner_musica", {"archivo": m["ruta"], "volumen": m.get("volumen", 0.6),
+                                               "alinear_drop_a_segundo": d})
+        else:
+            d = 0.0
+            self.notas.append("No hice la apertura de paneles: hacen falta al menos 3 momentos distintos.")
+        # 3) cortes al beat: cada corte se adelanta al golpe de la música más cercano (como mucho 0,45 s)
+        beats, _drops, _bpm = self._ritmo_linea()
+        al_beat = 0
+        if beats:
+            # tomas = trozos seguidos del mismo video (una rampa parte el clip en dos, pero es la misma toma)
+            vids = p.pistas["video"]
+            tomas, k = [], 1 if vids and vids[0].get("grupo") == "apertura" else 0
+            while k < len(vids):
+                j = k
+                while (j + 1 < len(vids) and vids[j + 1]["medio"] == vids[j]["medio"]
+                       and abs(vids[j + 1]["desde"] - vids[j]["hasta"]) < 0.02):
+                    j += 1
+                tomas.append((k, j))
+                k = j + 1
+            for k, j in tomas[:-1]:                     # el último corte (el final) no se toca
+                pos_ = p.posiciones()
+                x, y = pos_[k][1], pos_[j][2]
+                previos = [b for b in beats if x + 0.35 <= b <= y - 0.02 and y - b <= 0.45]
+                if not previos:
+                    continue
+                recorte = y - previos[-1]
+                base = next((i for i in range(k, j + 1) if vids[i].get("velocidad", 1.0) == 1.0), None)
+                if base is None or (vids[base]["hasta"] - vids[base]["desde"]) - recorte < 0.3:
+                    continue
+                vids[base]["hasta"] = round(vids[base]["hasta"] - recorte, 3)
+                for i in range(base + 1, j + 1):        # la rampa sigue pegada a su toma
+                    vids[i]["desde"] = round(vids[i]["desde"] - recorte, 3)
+                    vids[i]["hasta"] = round(vids[i]["hasta"] - recorte, 3)
+                al_beat += 1
+            p.guardar()
+        hecho["al_beat"] = al_beat
+        total = p.duracion()
+        # 4) color cálido (como la referencia: atardeceres, R-B +17) desde que se abre a pantalla completa
+        eid = p.agregar_efecto("calido", en=round(d, 3), dur=round(total - d, 3))
+        p.buscar(eid)[2]["grupo"] = "viaje"
+        # 5) flash al abrirse y en 1 de cada 4 cortes
+        cortes = [x for c, x, _y in p.posiciones()[2:]]
+        flashes = [{"tipo": "destello", "en": round(max(0.0, d - 0.08), 3), "dur": 0.35, "intensidad": 1.0,
+                    "grupo": "viaje"}] if d else []
+        flashes += [{"tipo": "destello", "en": round(max(0.0, x - 0.05), 3), "dur": 0.22, "intensidad": 0.7,
+                     "grupo": "viaje"} for x in cortes[3::4]]
+        if flashes:
+            p.agregar_efectos(flashes, "flashes del viaje")
+        hecho["flashes"] = len(flashes)
+        # 6) título serif dorado a pantalla completa + «CINEMATIC» chiquito debajo
+        titulo = (str(titulo or "").strip() or next((t["texto"] for t in p.pistas["texto"]
+                                                    if len(str(t["texto"]).split()) <= 2 and t.get("grupo") != "final"),
+                                                   None) or "Moments")
+        titulo = titulo[:1].upper() + titulo[1:].lower() if titulo.isupper() else titulo
+        for t in list(p.pistas["texto"]):                  # el título reemplaza al texto del plan con esas palabras
+            if t["texto"].lower() == titulo.lower() and t.get("grupo") != "final":
+                p.pistas["texto"].remove(t)
+        dur_t = round(min(2.8, max(1.6, total - d - 3.5)), 3)
+        a = p.agregar_texto(titulo, en=round(d + 0.05, 3), dur=dur_t, posicion="centro", tamano="gigante",
+                            color="dorado", fuente="playfair", animacion="fundido")
+        b = p.agregar_texto("CINEMATIC", en=round(d + 0.25, 3), dur=round(dur_t - 0.2, 3), posicion="centro",
+                            tamano="chico", color="dorado", fuente="cinzel", animacion="fundido")
+        for tid, grupo, y in ((a, "titulo", 0.42), (b, "titulo", 0.42 + 0.075)):
+            t = p.buscar(tid)[2]
+            t["grupo"], t["y"] = grupo, y
+        fin_titulo = d + 0.05 + dur_t
+        for t in list(p.pistas["texto"]):                  # lo del plan que se encima con el título, espera
+            if t.get("grupo") is None and t["en"] < fin_titulo and t["en"] + t["dur"] > d:
+                if fin_titulo + 0.2 + t["dur"] <= total - 2.8:
+                    t["en"] = round(fin_titulo + 0.2, 3)
+                else:
+                    p.pistas["texto"].remove(t)
+        p.guardar()
+        hecho["titulo"] = titulo
+        # 7) final con el título; 8) un whoosh en cada corte (más de la mitad de los cortes de la referencia lo lleva)
+        self.ejecutar("final", {"palabra": titulo, "color": "dorado", "fuente": "playfair", "animacion": "fundido"})
+        self.ejecutar("sfx", {"volumen": 0.8})
         return hecho
 
     def h_efecto(self, tipo, inicio, dur=None, intensidad=1.0):
@@ -1310,9 +1440,17 @@ class AgenteEditor:
         self._estado("Luna está planeando el edit…")
         plan = self._ia(PL.componer(partes) + "\n" + CONTRATO_PLAN, usuario, 3500)
         self._estilo_turno = _estilo_pedido(pedido)
+        if self._estilo_turno in ("viaje", "vlog", "motion") and not re.search(r"horizontal|16:9|youtube|apaisad",
+                                                                              _n(pedido)):
+            plan["formato"] = "vertical"                     # las plantillas C/D/E son de Reels/TikTok (9:16)
+            if self._estilo_turno in ("viaje", "vlog") and not re.search(r"desenfoc|borros|fondo", _n(pedido)):
+                plan["relleno"] = "recorte" if self._estilo_turno == "viaje" else "seguir"   # llenan la pantalla
         self._aplicar_plan(plan, [v for v, _m in mapas])
         if self.proyecto is not None and self._estilo_turno == "vlog":
             self.ejecutar("plantilla_vlog", {})
+        if self.proyecto is not None and self._estilo_turno == "viaje":
+            fin_ = plan.get("final") if isinstance(plan.get("final"), dict) else {}
+            self.ejecutar("plantilla_viaje", {"titulo": fin_.get("palabra")})
         if self.proyecto is not None and self.proyecto.pistas["texto"]:
             self.ejecutar("acomodar_textos", {})
         if any(n == "agregar_clips" and ok for n, ok, _e in self._turno):
@@ -1419,7 +1557,9 @@ class AgenteEditor:
             self.ejecutar("velocidad", {"inicio": ini, "fin": ini + float(c.get("dur") or 1.0),
                                         "factor": c.get("factor", 0.5)})
         if isinstance(fin_, dict) and fin_.get("palabra"):     # el cierre va después de todo (ya con la duración final)
-            if self._estilo_turno == "vlog":                   # plantilla vlog_sfx: «good night» limpio
+            if self._estilo_turno == "viaje":
+                pass                                           # lo pone plantilla_viaje (con el título dorado)
+            elif self._estilo_turno == "vlog":                 # plantilla vlog_sfx: «good night» limpio
                 self.ejecutar("final", {"palabra": "good night", "color": "blanco", "fuente": "playfair",
                                         "animacion": "fundido", "dur": fin_.get("dur")})
             else:
@@ -1673,6 +1813,7 @@ def _describir(hechos, p=None):
             if r.get("tipo") not in (None, "ninguna"):
                 trans[r["tipo"]] = trans.get(r["tipo"], 0) + 1
         elif nombre == "poner_musica":
+            out[:] = [o for o in out if not (isinstance(o, str) and o.startswith("Música:"))]   # vale la última
             if r.get("quitadas"):
                 out.append("Quité la música.")
             elif r.get("cancion"):
@@ -1759,6 +1900,15 @@ def _describir(hechos, p=None):
                 out.append(f"Efectos de sonido (hechos por código, sin derechos): {r.get('total')} en total — "
                            f"{r.get('cortes')} en cortes, {r.get('textos')} en textos, {r.get('acciones')} en acciones"
                            + (", uno en el final" if r.get("final") else "") + f" ({', '.join(r.get('sonidos') or [])}).")
+        elif nombre == "plantilla_viaje":
+            if r.get("paneles"):
+                out.append(f"Apertura: {r['paneles']} paneles verticales que entran uno a uno ({_s(r.get('apertura'))}) "
+                           f"y flash a pantalla completa con «{r.get('titulo')}» en serif dorado; la canción llega a "
+                           "su clímax justo ahí.")
+            extras = [f"{r['al_beat']} cortes movidos al golpe de la música" if r.get("al_beat") else "",
+                      f"{r['rampas']} rampa(s) de velocidad antes del corte" if r.get("rampas") else "",
+                      "color cálido", f"{r.get('flashes', 0)} flash(es)"]
+            out.append("Estilo viaje: " + ", ".join(e for e in extras if e) + ".")
         elif nombre == "plantilla_vlog":
             det = r.get("detras") or []
             if det and r.get("anime"):
@@ -2041,6 +2191,11 @@ def _ajustar_tramo(ruta, desde, hasta, notas=None):
 
 
 # ---------------------------------------------------------------------------------------- análisis local
+def _id_corto(prefijo):
+    from tools.proyecto import _id
+    return _id(prefijo)
+
+
 def _hora_grabacion(ruta, t_src=0.0):
     """«6:20 PM»: hora en que se grabó ese momento del video (metadato creation_time + t_src), o None."""
     import datetime as _dt

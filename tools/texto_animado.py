@@ -23,7 +23,7 @@ NEON = {"amarillo": (255, 214, 30), "naranja": (255, 120, 10), "rojo": (255, 30,
         "rosa": (255, 60, 200), "azul": (40, 140, 255), "verde": (40, 255, 120), "morado": (170, 60, 255),
         "dorado": (255, 190, 60)}
 TAM = {"chico": 0.045, "mediano": 0.075, "grande": 0.11, "gigante": 0.16}
-VERSION = 5          # súbelo si cambia el dibujo (invalida la caché de cuadros)
+VERSION = 6          # súbelo si cambia el dibujo (invalida la caché de cuadros)
 # palabras clave: la fuente cambia con la emoción (sección 3, estilo A del prompt)
 FUENTE_EMOCION = {"fuerte": "anton", "solemne": "cinzel", "poetica": "pacifico"}
 COLOR_EMOCION = {"fuerte": "rojo", "solemne": "amarillo", "poetica": "rojo"}
@@ -34,6 +34,27 @@ ESCALA_POP = [0.55, 0.85, 1.12, 1.18, 1.08, 0.98, 1.0]
 def _fuente(clave, size):
     from tools import tipografias as F
     return F._cargar_clave(clave if clave in F.CATALOGO else "anton", size)
+
+
+GIGANTE_ANCHO = 0.85        # «gigante» = la línea más larga ocupa ~85 % del ancho del video
+GIGANTE_MAX = 0.34          # …pero la letra nunca más alta que 34 % del ancho (palabras cortas: «NO»)
+
+
+def tam_px(texto, W, tamano, fuente):
+    """Tamaño de letra en píxeles. «gigante» se ajusta al texto para llenar ~85 % del ancho (no un tamaño fijo)."""
+    if tamano != "gigante":
+        return max(18, int(W * TAM.get(tamano, 0.11)))
+    lo, hi = int(W * 0.05), int(W * GIGANTE_MAX)
+    while hi - lo > 2:                                   # búsqueda binaria del tamaño más grande que entra
+        mid = (lo + hi) // 2
+        f = _fuente(fuente, mid)
+        lineas = _lineas(texto, f, W * 0.86)
+        alto = len(lineas) * mid * 1.18
+        if max(f.getlength(li) for li in lineas) <= W * GIGANTE_ANCHO and alto <= W * 0.75:
+            lo = mid
+        else:
+            hi = mid
+    return lo
 
 
 def _lineas(texto, f, ancho_max):
@@ -75,7 +96,7 @@ def _colorear(mascara, rgb, alfa=1.0):
 # ----------------------------------------------------------------------------- neón
 def neon(texto, W, tamano="grande", color="amarillo", fuente="tiltneon"):
     """-> (encendido, apagado): dos RGBA del mismo tamaño. «apagado» = el tubo sin luz (se ve tenue)."""
-    size = max(18, int(W * TAM.get(tamano, 0.11)))
+    size = tam_px(texto, W, tamano, fuente)
     margen = int(size * 0.75)                           # espacio para que el brillo no se corte
     trazo = max(2, size // 22)
     tubo = _mascara(texto, W, size, fuente, trazo=trazo, margen=margen)
@@ -139,7 +160,7 @@ def _cuadros_neon(t, W, fps):
 # ----------------------------------------------------------------------------- palabra clave con «pop»
 def solido(texto, W, tamano="gigante", color="rojo", fuente="anton"):
     """Texto macizo con borde negro y sombra suave (legible sobre cualquier imagen)."""
-    size = max(18, int(W * TAM.get(tamano, 0.16)))
+    size = tam_px(texto, W, tamano, fuente)
     borde = max(2, size // 14)
     margen = int(size * 0.2)
     forma = _mascara(texto, W, size, fuente, trazo=borde, margen=margen)

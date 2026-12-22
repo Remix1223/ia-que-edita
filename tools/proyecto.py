@@ -471,11 +471,12 @@ class Proyecto:
                     despues.append(c)
                     continue
                 tr = c.pop("transicion", None)
-                if s < a - 0.05:
+                # los restos de menos de 0,12 s se descartan (un clip de 0,05 s no se ve y no pasa la validación)
+                if s < a - 0.12:
                     antes.append(dict(c, hasta=round(c["desde"] + (a - s) * vel, 3)))
-                if e > b + 0.05:
+                if e > b + 0.12:
                     d = dict(c, id=_id("c"), desde=round(c["desde"] + (b - s) * vel, 3))
-                    if tr:
+                    if tr and e - b > tr.get("dur", 0) + 0.3:     # un resto corto no aguanta la transición
                         d["transicion"] = tr
                     despues.append(d)
             if antes and antes[-1].get("transicion"):        # el corte a la ráfaga es seco
@@ -489,8 +490,8 @@ class Proyecto:
                     raise ErrorEdicion(f"el tramo {d0:.2f}-{d1:.2f}s de «{Path(ruta).name}» es demasiado corto")
                 nuevos.append({"id": _id("c"), "medio": mid, "desde": round(d0, 3), "hasta": round(d1, 3),
                                "velocidad": 1.0, "volumen": volumen})
-            self.pistas["video"] = [c for c in antes if c["hasta"] - c["desde"] >= 0.03] + nuevos + \
-                [c for c in despues if c["hasta"] - c["desde"] >= 0.03]
+            self.pistas["video"] = [c for c in antes if self.largo_clip(c) >= 0.1] + nuevos + \
+                [c for c in despues if self.largo_clip(c) >= 0.1]
             corrido = self.duracion() - total                # si se perdió alguna transición
             if abs(corrido) > 0.005:
                 for pista in ("texto", "efectos", "stickers", "subtitulos", "musica"):

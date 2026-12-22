@@ -136,8 +136,12 @@ def _texto_png(texto, ancho_video, tam="mediano", color="blanco", fuente="anton"
                "dorado": (240, 190, 80), "morado": (170, 90, 255)}
     rgb = colores.get(_n(color), (255, 255, 255))
     frac = {"chico": 0.045, "pequeno": 0.045, "mediano": 0.075, "grande": 0.11, "gigante": 0.16}.get(_n(tam), 0.075)
-    size = max(18, int(ancho_video * frac))
     clave = fuente if fuente in F.CATALOGO else "anton"
+    if _n(tam) == "gigante":                                  # gigante de verdad: ~85 % del ancho
+        from tools.texto_animado import tam_px
+        size = tam_px(texto, ancho_video, "gigante", clave)
+    else:
+        size = max(18, int(ancho_video * frac))
     f = F._cargar_clave(clave, size)
     lineas, act = [], ""
     for p in texto.split():                                   # que nunca se salga del video

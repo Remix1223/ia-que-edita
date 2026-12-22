@@ -390,9 +390,26 @@ def _correr(p: Proyecto, salida: Path, escala, fps, video_args, progreso=None, t
     real = _duracion(tmp)
     if real < total - 0.5:
         raise ErrorRender(f"el video salió incompleto: dura {real:.1f}s y debía durar {total:.1f}s")
-    tmp.replace(salida)
+    salida = _mover_libre(tmp, Path(salida))
     return {"ruta": str(salida), "duracion": round(real, 2), "segundos_render": round(time.time() - t0, 1),
             "tamano": p.tamano(escala)}
+
+
+def _mover_libre(tmp: Path, salida: Path) -> Path:
+    """tmp -> salida. Si Windows tiene la salida abierta (el reproductor de la app), se guarda con otro nombre
+    (preview_2.mp4, preview_3.mp4…) en vez de fallar."""
+    try:
+        tmp.replace(salida)
+        return salida
+    except PermissionError:
+        for k in range(2, 50):
+            otra = salida.with_name(f"{salida.stem}_{k}{salida.suffix}")
+            try:
+                tmp.replace(otra)
+                return otra
+            except PermissionError:
+                continue
+        raise ErrorRender(f"no puedo guardar «{salida.name}»: está abierto en otro programa")
 
 
 def preview(p: Proyecto, progreso=None, salida=None) -> dict:

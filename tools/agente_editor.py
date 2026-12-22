@@ -629,7 +629,8 @@ class AgenteEditor:
                 efs.append({"tipo": "zoom_golpe", "en": b, "dur": 0.2, "intensidad": 0.55, "grupo": "auto"})
         if not efs:
             raise ErrorEdicion("no encontré golpes en el video ni ritmo en la música en ese tramo")
-        efs = [e for e in efs if e["en"] + 0.05 < total]
+        negro = min([e["en"] for e in p.pistas["efectos"] if e["tipo"] == "fundido_negro"] + [total])
+        efs = [e for e in efs if e["en"] + 0.05 < negro]          # nada de golpes sobre el fundido a negro
         for e in list(p.pistas["efectos"]):                    # rehacer: fuera los automáticos de antes
             if e.get("grupo") == "auto" and desde <= e["en"] < hasta:
                 p.pistas["efectos"].remove(e)
@@ -643,6 +644,23 @@ class AgenteEditor:
                 "zooms": sum(1 for e in efs if e["tipo"] == "zoom_golpe"),
                 "sacudidas": sum(1 for e in efs if e["tipo"] == "sacudida"),
                 "segundos_golpes": [t for t, _f in elegidos][:20]}
+
+    def h_acomodar_textos(self):
+        """Mueve cada texto (arriba/centro/abajo) a donde no tape las caras que se ven debajo (anime o personas)."""
+        from tools import caras as CA
+        p = self._p()
+        movidos = []
+        for t in p.pistas["texto"]:
+            if t.get("grupo") == "final":
+                continue
+            self._estado(f"Mirando que «{t['texto'][:20]}» no tape caras…")
+            pos, _n_caras = CA.posicion_libre(p, t)
+            if pos != t.get("posicion"):
+                movidos.append({"texto": t["texto"], "de": t.get("posicion"), "a": pos})
+                t["posicion"] = pos
+        if movidos:
+            p.guardar()
+        return {"movidos": movidos}
 
     def h_final(self, palabra, color="rojo", dur=2.0, fuente=None):
         """Cierre: fundido a negro en los últimos «dur» segundos y una palabra que parpadea cambiando de fuente
@@ -935,12 +953,15 @@ class AgenteEditor:
                 estilo = "\nESTILO GUARDADO DEL USUARIO (síguelo): " + _json(self.h_cargar_estilo(None)["receta"])
             except ErrorEdicion:
                 estilo = ""
-        lista = "\n".join(f"{i + 1}. «{Path(v).name}»: {self._mapa_prompt(v, m)}" for i, (v, m) in enumerate(mapas))
+        lista = "\n".join(f"{i + 1}. «{Path(v).name}» (DURA {m.get('duracion')} s: ningún «desde»/«hasta» puede pasar "
+                          f"de ahí): {self._mapa_prompt(v, m)}" for i, (v, m) in enumerate(mapas))
         usuario = (f"PEDIDO DEL USUARIO: {pedido}\n\nVIDEOS (mapa de cada uno):\n{lista}{estilo}\n\n"
                    f"Partes del estilo aplicadas: {', '.join(partes)}. Devuelve el JSON del plan.")
         self._estado("Luna está planeando el edit…")
         plan = self._ia(PL.componer(partes) + "\n" + CONTRATO_PLAN, usuario, 3500)
         self._aplicar_plan(plan, [v for v, _m in mapas])
+        if self.proyecto is not None and self.proyecto.pistas["texto"]:
+            self.ejecutar("acomodar_textos", {})
         if any(n == "agregar_clips" and ok for n, ok, _e in self._turno):
             if self.ejecutar("preview", {})["ok"]:
                 self._revisar()
@@ -958,8 +979,9 @@ class AgenteEditor:
                 i = int(c.get("archivo") or 1) - 1
             except (TypeError, ValueError):
                 i = 0
-            clips.append({"archivo": videos[max(0, min(len(videos) - 1, i))], "desde": c.get("desde"),
-                          "hasta": c.get("hasta"), "velocidad": c.get("velocidad") or 1})
+            ruta = videos[max(0, min(len(videos) - 1, i))]
+            desde, hasta = _ajustar_tramo(ruta, c.get("desde"), c.get("hasta"), self.notas)
+            clips.append({"archivo": ruta, "desde": desde, "hasta": hasta, "velocidad": c.get("velocidad") or 1})
         r = self.ejecutar("agregar_clips", {"clips": clips})
         puestos = list(range(len(clips)))          # índice del plan -> índice real en la línea de tiempo
         if not r["ok"]:                     # un tramo malo no tumba todo: se meten los buenos uno a uno
@@ -992,12 +1014,22 @@ class AgenteEditor:
             if k is not None and 0 <= k < len(ids) - 1:
                 self.ejecutar("transicion", {"id": ids[k], "tipo": t.get("tipo", "fundido"), "dur": t.get("dur", 0.4)})
         mu = plan.get("musica")
+        # la canción del usuario manda: si mandó un audio, se usa ESE (nunca un beat generado encima)
+        cancion = next((x for x in reversed(self.adjuntos) if x.lower().endswith(EXT_AUDIO)), None)
+        if cancion:
+            mu = dict(mu if isinstance(mu, dict) else {}, archivo=cancion, consulta=None, genero=None)
+        elif isinstance(mu, dict) and not (mu.get("archivo") or mu.get("consulta")) and not _pidio_beat(self._pedido):
+            # sin canción del usuario: no se pone un beat flojo a escondidas; se le avisa y se le pide una
+            self.notas.append("no me pasaste canción, así que no puse música: arrastra tu canción al chat (mp3/wav) "
+                              "y armo los cortes en sus beats. Si prefieres un beat generado, dime «usa un beat»")
+            mu = None
         if isinstance(mu, dict) and (mu.get("genero") or mu.get("consulta") or mu.get("archivo")):
             args = {k: mu.get(k) for k in ("genero", "consulta", "archivo", "volumen", "ducking")}
             if mu.get("drop_en_clip") is not None:
                 args["alinear_drop_a_segundo"] = t_linea({"clip": mu["drop_en_clip"], "en": 0}, "poner_musica")
             r = self.ejecutar("poner_musica", args)
-            if not r["ok"] and not args.get("genero") and not _nombro_cancion(self._pedido):
+            if not r["ok"] and not args.get("genero") and not _nombro_cancion(self._pedido) and not cancion \
+                    and _pidio_beat(self._pedido):
                 self._turno.pop()                    # la IA inventó la búsqueda: se usa un género generado
                 args.update(consulta=None, archivo=None, genero=_genero_por_defecto(plan, self._pedido))
                 if self.ejecutar("poner_musica", args)["ok"]:
@@ -1124,7 +1156,7 @@ class AgenteEditor:
     # ---- revisión del preview: 1 petición con video (solo modelos Gemini)
     def _revisar(self):
         p = self._p()
-        ruta = p.carpeta / "preview.mp4"
+        ruta = Path(self._video_turno) if self._video_turno else p.carpeta / "preview.mp4"
         local = self._chequeos_locales(ruta)
         self.revision = {"locales": local}
         try:
@@ -1159,14 +1191,14 @@ class AgenteEditor:
         fallos = self._fallos_sin_resolver()
         lineas = [respuesta.strip()] if respuesta.strip() else []
         corte = self._inicio_revision if self._inicio_revision is not None else len(self._hechos)
-        hecho_txt = _describir(self._hechos[:corte])
+        hecho_txt = _describir(self._hechos[:corte], self.proyecto)
         if hecho_txt:
             algo = any(_cambio_algo(n, a, r) for n, a, r in self._hechos[:corte] if n not in NO_SE_DESCRIBEN)
             lineas.append(("Esto es lo que hice:\n" if algo else "") + "\n".join(f"• {x}" for x in hecho_txt))
         hechos = [n for n, ok, _e in self._turno if ok and n not in ("analizar_video", "nuevo_proyecto", "preview",
                                                                        "ver_proyecto")]
         sin_hacer = bool(self._turno and not hechos and fallos and not self._video_turno)
-        if self.proyecto is not None and self._video_turno and self._video_turno.endswith("preview.mp4"):
+        if self.proyecto is not None and self._video_turno and _es_preview(self._video_turno):
             lineas.append(f"Preview listo: {self.proyecto.duracion():.1f} s.")
         rv = self.revision or {}
         if rv.get("nota") is not None:
@@ -1199,7 +1231,7 @@ class AgenteEditor:
                + f"\n🔋 Gratis hoy: {cuotas.resumen(CB.modelos())}")
         lineas.append(pie)
         opciones = []
-        if self._video_turno and self._video_turno.endswith("preview.mp4"):
+        if self._video_turno and _es_preview(self._video_turno):
             opciones = [{"texto": "✅ Me gusta, haz el render final", "valor": "Me gusta, haz el render final",
                          "accion": None},
                         {"texto": "↩️ Deshacer el último cambio", "valor": "Deshaz el último cambio", "accion": None}]
@@ -1242,9 +1274,24 @@ def _que_es(pista, el):
     return f"{pista} {el.get('id')}"
 
 
-def _describir(hechos):
-    """[(herramienta, args, resultado)] -> frases cortas de lo que se hizo de verdad."""
+def _creado_aqui(hechos, id_):
+    return any(n in ("agregar_texto", "efecto", "sticker") and isinstance(r, dict) and r.get("id") == id_
+               and not a.get("id") for n, a, r in hechos)
+
+
+def _describir(hechos, p=None):
+    """[(herramienta, args, resultado)] -> frases cortas de lo que se hizo de verdad.
+    Con p (el proyecto): textos y efectos creados se describen con sus valores FINALES (después de la revisión),
+    y los que ya no existen (quitados después) no se describen."""
     out, efectos, trans, tramos = [], [], {}, []
+
+    def actual(r):
+        if p is None or not isinstance(r, dict) or not r.get("id"):
+            return None
+        try:
+            return p.buscar(r["id"])[2]
+        except ErrorEdicion:
+            return False                               # se quitó después
     for nombre, a, r in hechos:
         if nombre in NO_SE_DESCRIBEN:
             continue
@@ -1273,7 +1320,13 @@ def _describir(hechos):
             if a.get("id"):
                 out.append(_frase_cambios(r.get("texto") or {}, r.get("cambios") or {}, a.get("id")))
             else:
-                estilo = ", ".join(str(a[k]) for k in ("tamano", "color", "fuente") if a.get(k))
+                it = actual(r)
+                if it is False:
+                    continue
+                if it:                                  # valores finales
+                    a = dict(a, inicio=it["en"], fin=round(it["en"] + it["dur"], 2), texto=it["texto"],
+                             **{k: it.get(k) for k in ("tamano", "color", "fuente", "posicion")})
+                estilo = ", ".join(str(a[k]) for k in ("tamano", "color", "fuente", "posicion") if a.get(k))
                 if a.get("estilo") == "neon":
                     estilo = "neón que se enciende parpadeando" + (", " + estilo if estilo else "")
                 elif a.get("estilo") == "clave":
@@ -1281,7 +1334,11 @@ def _describir(hechos):
                 out.append(f"Texto «{a.get('texto')}» de {_s(a.get('inicio'))} a {_s(a.get('fin'))}"
                            + (f" ({estilo})" if estilo else "") + ".")
         elif nombre == "efecto":
-            efectos.append(f"{r.get('tipo')} en {_s(a.get('inicio'))}")
+            it = actual(r)
+            if it is False:
+                continue
+            en = it["en"] if it else a.get("inicio")
+            efectos.append(f"{r.get('tipo')} en {_s(en)}" + (f" ({_s(it['dur'])})" if it else ""))
         elif nombre == "velocidad":
             f = float(a.get("factor") or 1)
             out.append(f"{'Cámara lenta' if f < 1 else 'Acelerado'} x{f:g} de {_s(a.get('inicio'))} a "
@@ -1301,6 +1358,8 @@ def _describir(hechos):
             else:
                 out.append(f"Subtítulos de lo que dicen: {r.get('frases')} frases.")
         elif nombre == "editar_elemento":
+            if p is not None and hechos is not None and _creado_aqui(hechos, a.get("id")):
+                continue                                # ya sale con su valor final en la línea de cuando se creó
             out.append(_frase_cambios(r.get("elemento") or {}, r.get("cambios") or {}, a.get("id"),
                                       a.get("campos") or {}))
         elif nombre == "quitar_elemento":
@@ -1327,6 +1386,10 @@ def _describir(hechos):
                        + "." + (f" Ojo: {r['aviso']}." if r.get("aviso") else ""))
         elif nombre == "mover_clip":
             out.append("Cambié el orden de los clips.")
+        elif nombre == "acomodar_textos":
+            nom = {"arriba": "arriba", "abajo": "abajo", "centro": "al centro"}
+            for m in r.get("movidos") or []:
+                out.append(f"Moví «{m['texto']}» {nom.get(m['a'], m['a'])} para que no tape la cara.")
         else:
             out.append(nombre.replace("_", " ") + ".")
     if tramos:
@@ -1412,6 +1475,12 @@ def _nombro_cancion(pedido):
     return bool(re.search(r"\b(cancion|tema|rola|song|de [a-z]+ [a-z]+$)\b", x)) or ".mp3" in x or ".m4a" in x
 
 
+def _pidio_beat(pedido):
+    """¿El usuario pidió expresamente un beat generado / música sin derechos?"""
+    return bool(re.search(r"\b(beat|genera(r|la|lo)? (la )?musica|sin derechos|musica (de )?la app|pista generada)\b",
+                          _n(pedido)))
+
+
 def _genero_por_defecto(plan, pedido):
     x = _n(pedido) + " " + _n(_json(plan.get("musica")))
     for g in GENEROS:
@@ -1424,6 +1493,33 @@ def _genero_por_defecto(plan, pedido):
 
 def _nombre_proyecto(ruta):
     return Path(ruta).stem[:40] + time.strftime("_%H%M%S")
+
+
+def _es_preview(ruta):
+    """preview.mp4 o preview_2.mp4… (si el reproductor tenía abierto el anterior)."""
+    return bool(re.fullmatch(r"preview(_\d+)?\.mp4", Path(str(ruta)).name))
+
+
+def _ajustar_tramo(ruta, desde, hasta, notas=None):
+    """Tiempos de la IA -> dentro de la duración real del video (no se descarta el clip: se corre o se recorta)."""
+    try:
+        dur = float(info_medio(ruta)["dur"])
+        d0 = float(desde if desde is not None else 0.0)
+        d1 = float(hasta if hasta is not None else d0 + 3.0)
+    except (TypeError, ValueError, KeyError, OSError):
+        return desde, hasta
+    if d1 <= d0:
+        d1 = d0 + 3.0
+    largo = min(d1 - d0, dur)
+    n0, n1 = d0, d1
+    if d0 >= dur - 0.3:                       # el tramo entero cae fuera: se usa el final del video con ese largo
+        n0, n1 = max(0.0, dur - largo), dur
+    elif d1 > dur:
+        n1 = dur
+    n0 = max(0.0, n0)
+    if (round(n0, 2), round(n1, 2)) != (round(d0, 2), round(d1, 2)) and notas is not None:
+        notas.append(f"la IA pidió {d0:.1f}-{d1:.1f}s pero «{Path(ruta).name}» dura {dur:.1f}s: usé {n0:.1f}-{n1:.1f}s")
+    return round(n0, 3), round(n1, 3)
 
 
 # ---------------------------------------------------------------------------------------- análisis local

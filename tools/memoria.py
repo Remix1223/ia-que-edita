@@ -169,6 +169,17 @@ def aviso(necesita_mb, que):
             f"y vuelve a pedírmelo (así no se queda trabado a la mitad)")
 
 
+def sin_memoria(que):
+    """Aviso cuando YA falló por falta de memoria a mitad de un paso."""
+    liberar()
+    abiertos = comilones()
+    consejo = ("cierra " + ", ".join(f"{n} (~{mb / 1024:.1f} GB)" if mb >= 1024 else f"{n} (~{mb} MB)"
+                                     for n, mb in abiertos)) if abiertos else \
+        "cierra Chrome, WhatsApp u otros programas abiertos"
+    return (f"tu PC se quedó sin memoria al {que} (quedan {libre_mb()} MB libres): {consejo} y vuelve a "
+            f"pedírmelo")
+
+
 @contextmanager
 def paso(nombre, necesita_mb=0, que=None):
     """Un paso pesado (whisper / remotion / render): espera su turno (nunca dos a la vez), comprueba la memoria

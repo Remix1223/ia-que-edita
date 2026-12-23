@@ -1460,10 +1460,7 @@ class AgenteEditor:
             except CB.SinCuota:
                 raise
             except MEM.PocaMemoria as e:           # aviso claro ANTES de empezar, en vez de fallar a la mitad
-                res = {"ok": False, "error": str(e)}
-                aviso = f"⚠️ Poca memoria: {e}"
-                if aviso not in self.notas:
-                    self.notas.append(aviso)
+                res = {"ok": False, "error": f"⚠️ poca memoria: {e}"}
             except Exception as e:  # noqa: BLE001
                 res = {"ok": False, "error": f"falló por dentro ({e.__class__.__name__}: {str(e)[:200]})"}
                 _log(f"{nombre} {args}\n{traceback.format_exc()}")

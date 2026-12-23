@@ -21,7 +21,8 @@ CACHE = Path(tempfile.gettempdir()) / "luna_letra"
 # «base» y no «small»: probado con Gold en esta PC (8 GB), «small» ni siquiera carga con ~1 GB libre (mkl_malloc
 # falla) y «base» saca la letra reconocible con un pico de ~340 MB. LUNA_WHISPER_LOCAL=small para cambiarlo.
 MODELO = os.getenv("LUNA_WHISPER_LOCAL", "base")       # ya descargado en la caché de huggingface
-NECESITA_MB = {"tiny": 250, "base": 450, "small": 1100, "medium": 2500}
+# al CARGAR reserva bastante más de lo que después usa (medido: pasó con 499 MB libres y falló al cargar)
+NECESITA_MB = {"tiny": 450, "base": 700, "small": 1500, "medium": 3000}
 VERSION = 12
 MIN_PALABRAS = 4
 MIN_PROB = 0.45
@@ -145,6 +146,10 @@ def palabras(ruta, idioma=None, progreso=None, desde=0.0, dur=None, pistas=()) -
     with memoria.paso("whisper", NECESITA_MB.get(MODELO, 600), "escuchar la letra de la canción"):
         try:
             r = _transcribir(ruta, idioma, desde, dur, pistas)
+        except RuntimeError as e:
+            if "alloc" in str(e).lower():          # mkl_malloc: el aviso claro, no el error de adentro
+                raise memoria.PocaMemoria(memoria.sin_memoria("escuchar la letra de la canción")) from e
+            raise
         finally:
             soltar()                       # el modelo no se queda ocupando memoria para Remotion y el render
     cache.write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")

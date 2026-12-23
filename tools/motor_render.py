@@ -584,6 +584,9 @@ def _correr_ffmpeg(p, salida, escala, entradas, grafo, total, video_args, progre
     hilo.join(5)
     if proc.returncode != 0:
         motivo = [x.strip() for x in err if x.strip()]
+        if any(re.search(r"get_buffer|Cannot allocate memory|out of memory|malloc", x, re.I) for x in motivo):
+            from tools import memoria as MEM               # se quedó sin memoria a mitad: lo que hay que cerrar
+            raise MEM.PocaMemoria(MEM.sin_memoria("hacer el video"))
         raise ErrorRender("ffmpeg falló: " + (" | ".join(motivo[-3:])[:400] if motivo else f"código {proc.returncode}"))
     real = _duracion(tmp)
     if real < total - 0.5:

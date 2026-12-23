@@ -1385,6 +1385,11 @@ def hacer_amv(ruta_video, ruta_musica, salida, frase=None, largo=30.0, ancho=108
                 res_capa["r"] = (None, f"Remotion falló ({e})")
         hilo_capa = threading.Thread(target=_render_capa, daemon=True)
         hilo_capa.start()
+        # en una PC de 8 GB, Remotion (Chrome) a la vez que el render la dejaba sin memoria: primero las letras,
+        # después el render (los pasos de abajo ven el hilo ya terminado y usan la capa entera)
+        hilo_capa.join()
+        from tools import memoria
+        memoria.liberar()
 
     # --- audio
     CACHE.mkdir(parents=True, exist_ok=True)

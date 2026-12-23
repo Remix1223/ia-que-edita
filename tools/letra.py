@@ -18,8 +18,11 @@ import tempfile
 from pathlib import Path
 
 CACHE = Path(tempfile.gettempdir()) / "luna_letra"
-MODELO = os.getenv("LUNA_WHISPER_LOCAL", "small")      # ya descargado en la caché de huggingface
-VERSION = 11
+# «base» y no «small»: probado con Gold en esta PC (8 GB), «small» ni siquiera carga con ~1 GB libre (mkl_malloc
+# falla) y «base» saca la letra reconocible con un pico de ~340 MB. LUNA_WHISPER_LOCAL=small para cambiarlo.
+MODELO = os.getenv("LUNA_WHISPER_LOCAL", "base")       # ya descargado en la caché de huggingface
+NECESITA_MB = {"tiny": 250, "base": 450, "small": 1100, "medium": 2500}
+VERSION = 12
 MIN_PALABRAS = 4
 MIN_PROB = 0.45
 MAX_NO_VOZ = 0.6
@@ -32,7 +35,7 @@ def _cargar():
         from faster_whisper import WhisperModel
         try:          # sin preguntar a internet: el modelo ya está en la caché (si no, tardaba ~1,5 min en revisar)
             _modelo = WhisperModel(MODELO, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4,
-                                   local_files_only=True)
+                                   local_files_only=True, num_workers=1)
         except Exception:  # noqa: BLE001  (primera vez: se descarga)
             _modelo = WhisperModel(MODELO, device="cpu", compute_type="int8", cpu_threads=os.cpu_count() or 4)
     return _modelo
@@ -101,6 +104,28 @@ def _rellenar(base, otras, desde, largo, hueco=1.2):
     return sorted(base + extra, key=lambda w: w["t0"])
 
 
+def soltar():
+    """Saca el modelo de la memoria (se vuelve a cargar la próxima vez: ~2 s)."""
+    global _modelo
+    _modelo = None
+    from tools import memoria
+    memoria.liberar()
+
+
+def _tramo(ruta, desde, dur):
+    """Solo el tramo de la canción que se usa, decodificado por ffmpeg a 16 kHz mono (no la canción entera)."""
+    import subprocess
+    import numpy as np
+    import imageio_ffmpeg
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-ss", f"{max(0.0, desde):.3f}", "-i", str(ruta)]
+    if dur:
+        cmd += ["-t", f"{dur:.3f}"]
+    cmd += ["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
+    r = subprocess.run(cmd, capture_output=True, timeout=300,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return np.frombuffer(r.stdout, dtype=np.int16).astype(np.float32) / 32768.0
+
+
 def palabras(ruta, idioma=None, progreso=None, desde=0.0, dur=None, pistas=()) -> dict:
     """Palabras con tiempos (segundos DE LA CANCIÓN). desde/dur: solo ese tramo (más rápido).
     pistas: palabras del título de la canción (ayudan a no perder el grito del estribillo)."""
@@ -116,10 +141,18 @@ def palabras(ruta, idioma=None, progreso=None, desde=0.0, dur=None, pistas=()) -
         return json.loads(cache.read_text(encoding="utf-8"))
     if progreso:
         progreso("Escuchando la letra de la canción (en tu PC)…")
-    from faster_whisper.audio import decode_audio
-    audio = decode_audio(str(ruta), sampling_rate=16000)
-    a = int(max(0.0, desde) * 16000)
-    audio = audio[a: a + int(dur * 16000)] if dur else audio[a:]
+    from tools import memoria
+    with memoria.paso("whisper", NECESITA_MB.get(MODELO, 600), "escuchar la letra de la canción"):
+        try:
+            r = _transcribir(ruta, idioma, desde, dur, pistas)
+        finally:
+            soltar()                       # el modelo no se queda ocupando memoria para Remotion y el render
+    cache.write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
+    return r
+
+
+def _transcribir(ruta, idioma, desde, dur, pistas):
+    audio = _tramo(ruta, desde, dur)
     segs, inf = _cargar().transcribe(audio, language=idioma, word_timestamps=True, vad_filter=True,
                                      condition_on_previous_text=False, beam_size=1, temperature=0.0)
     out, total = _juntar(list(segs), desde, MAX_NO_VOZ, pistas)
@@ -148,5 +181,4 @@ def palabras(ruta, idioma=None, progreso=None, desde=0.0, dur=None, pistas=()) -
     r = {"hay_voz": hay, "palabras": out if hay else [], "idioma": inf.language,
          "motivo": (f"{len(out)} palabras claras" if hay else
                     f"no se oye voz clara (solo {len(out)} palabras seguras de {total})")}
-    cache.write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
     return r

@@ -183,6 +183,27 @@ def paquete(progreso=None):
     return str(destino)
 
 
+REMOTION_BASE_MB = 450       # node + el paquete
+REMOTION_PESTANA_MB = 300    # cada pestaña de Chrome que dibuja cuadros (--concurrency)
+
+
+def concurrencia():
+    """Cuántas pestañas de Chrome a la vez: según los núcleos Y la memoria libre (con 8 GB y poca libre, una)."""
+    from tools import memoria
+    nucleos = max(1, (os.cpu_count() or 2) - 1)
+    libre = memoria.libre_mb()
+    if libre is None:
+        return min(4, nucleos)
+    return max(1, min(4, nucleos, (libre - REMOTION_BASE_MB) // REMOTION_PESTANA_MB))
+
+
+def correr(cmd, timeout):
+    """Corre Remotion en su turno (nunca a la vez que Whisper o el render) y avisa si no alcanza la memoria."""
+    from tools import memoria
+    with memoria.paso("remotion", REMOTION_BASE_MB + REMOTION_PESTANA_MB, "animar con Remotion"):
+        return subprocess.run(cmd, cwd=CARPETA, capture_output=True, text=True, timeout=timeout)
+
+
 def carpeta_nueva():
     """Carpeta donde Remotion deja un PNG por cuadro (element-000.png, element-001.png…)."""
     return Path(tempfile.gettempdir()) / "luna_remotion" / f"letras_{os.getpid()}_{random.randint(0, 99999)}"
@@ -204,14 +225,14 @@ def capa(eventos, estilos, W, H, n_frames, fps=30, semilla=1, progreso=None, lin
     shutil.rmtree(salida, ignore_errors=True)
     cmd = [_npx(), "remotion", "render", paquete(progreso), "Letras", str(salida), f"--props={f_props}",
            "--sequence", "--image-format=png", "--log=error",
-           f"--concurrency={max(1, min(8, (os.cpu_count() or 2) - 1))}"]
+           f"--concurrency={concurrencia()}"]
     chrome = _chrome()
     if chrome:
         cmd.append(f"--browser-executable={chrome}")
     if progreso:
         progreso("Animando las letras con Remotion…")
     try:
-        r = subprocess.run(cmd, cwd=CARPETA, capture_output=True, text=True, timeout=1800)
+        r = correr(cmd, 1800)
     except subprocess.TimeoutExpired:
         return None, "Remotion tardó demasiado"
     if r.returncode != 0 or not salida.exists() or not any(salida.glob("*.png")):

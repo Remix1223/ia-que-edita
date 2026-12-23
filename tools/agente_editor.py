@@ -29,6 +29,7 @@ import unicodedata
 from pathlib import Path
 
 from tools import cerebro as CB
+from tools import memoria as MEM
 from tools import cuotas
 from tools import prompt_luna as PL
 from tools.proyecto import (CARPETA_PROYECTOS, EXT_AUDIO, EXT_IMAGEN, EXT_VIDEO, FORMATOS, POSICIONES,
@@ -1458,6 +1459,11 @@ class AgenteEditor:
                 res = {"ok": False, "error": str(e)}
             except CB.SinCuota:
                 raise
+            except MEM.PocaMemoria as e:           # aviso claro ANTES de empezar, en vez de fallar a la mitad
+                res = {"ok": False, "error": str(e)}
+                aviso = f"⚠️ Poca memoria: {e}"
+                if aviso not in self.notas:
+                    self.notas.append(aviso)
             except Exception as e:  # noqa: BLE001
                 res = {"ok": False, "error": f"falló por dentro ({e.__class__.__name__}: {str(e)[:200]})"}
                 _log(f"{nombre} {args}\n{traceback.format_exc()}")

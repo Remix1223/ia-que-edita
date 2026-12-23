@@ -495,8 +495,27 @@ def _duracion(ruta):
         return 0.0
 
 
+def memoria_render(p: Proyecto, escala, n_entradas=8):
+    """MB que necesita el render (estimado y medido en la PC de 8 GB): ffmpeg + un cuadro RGBA por cada capa."""
+    W, H = p.tamano(escala)
+    mp = W * H / 1e6
+    return int(min(2500, 220 + mp * (60 + 9 * n_entradas)))
+
+
 def _correr(p: Proyecto, salida: Path, escala, fps, video_args, progreso=None, timeout=3600):
-    entradas, grafo, total = construir(p, escala, fps)
+    from tools import memoria as MEM
+    # en su turno (nunca a la vez que Whisper o Remotion); se avisa ANTES si la memoria no alcanza
+    que = "el preview" if escala < 1 else "el render final"
+    with MEM.paso("render", memoria_render(p, escala), que):
+        entradas, grafo, total = construir(p, escala, fps)       # (los gráficos de Remotion van en este turno)
+        n = sum(1 for x in entradas if x == "-i")
+        msg = MEM.aviso(memoria_render(p, escala, n), que)
+        if msg:
+            raise MEM.PocaMemoria(msg)
+        return _correr_ffmpeg(p, salida, escala, entradas, grafo, total, video_args, progreso, timeout)
+
+
+def _correr_ffmpeg(p, salida, escala, entradas, grafo, total, video_args, progreso, timeout):
     salida = Path(salida)
     salida.parent.mkdir(parents=True, exist_ok=True)
     script = p.carpeta / "cache" / "grafo.txt"

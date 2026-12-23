@@ -17,7 +17,6 @@ import os
 import random
 import re
 import shutil
-import subprocess
 import tempfile
 import unicodedata
 import urllib.request
@@ -278,8 +277,8 @@ def capa(escenas_, W, H, fps, carpeta_cache: Path, fuente="poppins_xb", colores=
     if progreso:
         progreso("Animando los gráficos con Remotion…")
     cmd = [_npx(), "remotion", "render", RL.paquete(progreso), "Motion", str(salida), f"--props={f_props}", "--sequence",
-           "--image-format=png", "--log=error", f"--concurrency={max(1, min(6, (os.cpu_count() or 2) - 1))}"]
-    r = subprocess.run(cmd, cwd=CARPETA_REMOTION, capture_output=True, text=True, timeout=3600)
+           "--image-format=png", "--log=error", f"--concurrency={RL.concurrencia()}"]
+    r = RL.correr(cmd, 3600)          # en su turno, con aviso si no alcanza la memoria
     pngs = sorted(salida.glob("*.png"))
     if r.returncode != 0 or not pngs:
         raise RuntimeError("Remotion falló: " + (r.stderr or r.stdout)[-300:])

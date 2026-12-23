@@ -10,7 +10,6 @@ Exportar el edit para terminarlo a mano en un programa profesional.
     from tools import exportar
     carpeta = exportar.todo(resultado_del_amv, "Mi edit")
 """
-import os
 import re
 import shutil
 import subprocess

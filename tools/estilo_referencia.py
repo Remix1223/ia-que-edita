@@ -7,7 +7,6 @@ fuentes, transiciones y efectos. Se guarda como plantilla en la carpeta «estilo
     ER.listar()                                     # plantillas guardadas
 """
 import json
-import os
 import re
 import subprocess
 from pathlib import Path

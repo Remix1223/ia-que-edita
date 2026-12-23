@@ -15,8 +15,6 @@ Uso suelto:
 Lo usa también el asistente de edición como el diseño «Frases clave».
 Necesita los dos retoques de aplicar_parches.py en editor_video.py (parámetro capas_extra).
 """
-import json
-import math
 import re
 import unicodedata
 

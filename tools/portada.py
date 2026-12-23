@@ -8,7 +8,6 @@ Portada (miniatura) del video: elige el mejor cuadro, lo encuadra a la persona y
 El título va DETRÁS de la persona cuando se puede (la persona tapa un poquito las letras, estilo YouTube):
 para eso usa rembg si lo tienes; si no, el título va encima normal.
 """
-import os
 import subprocess
 from pathlib import Path
 

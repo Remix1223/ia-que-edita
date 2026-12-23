@@ -230,7 +230,7 @@ def _encuadre_clip(p, c, m, W, H, i):
         if ancho < 0.98:                                    # el video es más ancho que el formato: hay que elegir
             from tools import seguimiento as SG
             try:
-                tr = SG.trayectoria(m["ruta"], c["desde"], c["hasta"], ancho)
+                tr = SG.trayectoria(m.get("ruta_original") or m["ruta"], c["desde"], c["hasta"], ancho)
                 cw = int(sh * W / H) // 2 * 2
                 x = SG.expresion_x(tr, c.get("velocidad", 1.0))
                 return (f"[vr{i}]crop=w={cw}:h={sh // 2 * 2}:x='max(0\,min(iw-ow\,{x}))':y=0,"
@@ -240,6 +240,43 @@ def _encuadre_clip(p, c, m, W, H, i):
         else:
             relleno = "recorte"
     return EL.filtro_encuadre(W, H, relleno, f"vr{i}", f"ve{i}", tag=f"q{i}")
+
+
+PROXY_LADO = 720              # lado corto de la copia liviana para el preview
+
+
+def _proxy(m):
+    """Video grande (4K) -> copia liviana de 720p para el PREVIEW, hecha una sola vez (caché). Decodificar 4K una
+    vez por clip (40 clips en un AMV) se comía la memoria de una PC de 8 GB y el preview fallaba (get_buffer).
+    El render final usa el original."""
+    import tempfile
+    w, h = m.get("w") or 0, m.get("h") or 0
+    if min(w, h) <= PROXY_LADO * 1.5:
+        return m
+    from tools import memoria as MEM
+    ruta = Path(m["ruta"])
+    st = ruta.stat()
+    clave = hashlib.md5(f"{ruta.resolve()}|{st.st_size}|{st.st_mtime_ns}|{PROXY_LADO}".encode()).hexdigest()[:10]
+    carpeta = Path(tempfile.gettempdir()) / "luna_proxy"
+    carpeta.mkdir(parents=True, exist_ok=True)
+    destino = carpeta / f"{re.sub(r'[^A-Za-z0-9_-]+', '_', ruta.stem)[:40]}_{clave}.mp4"
+    if not destino.is_file():
+        with MEM.paso("proxy", 500, "preparar una copia liviana del video para el preview"):
+            tmp = destino.with_suffix(".parcial.mp4")
+            lado = (f"scale=-2:{PROXY_LADO}" if w >= h else f"scale={PROXY_LADO}:-2")
+            r = subprocess.run([FFMPEG, "-hide_banner", "-y", "-v", "error", "-threads", "2", "-i", str(ruta),
+                                "-vf", lado, "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-g", "24",
+                                "-threads", "2", "-c:a", "copy", str(tmp)], capture_output=True, text=True,
+                               timeout=3600)
+            if r.returncode != 0 or not tmp.is_file():
+                tmp.unlink(missing_ok=True)
+                return m                                    # sin copia: el preview usa el original
+            tmp.replace(destino)
+    try:
+        inf = info_medio(str(destino))
+    except ErrorEdicion:
+        return m
+    return dict(m, ruta=str(destino), w=inf["w"], h=inf["h"], ruta_original=m["ruta"])
 
 
 def construir(p: Proyecto, escala=1.0, fps=None):
@@ -269,6 +306,8 @@ def construir(p: Proyecto, escala=1.0, fps=None):
             raise ErrorRender(f"falta el video del clip {c['id']}: «{m['ruta'] if m else '?'}»")
         vel = c.get("velocidad", 1.0)
         largo = p.largo_clip(c)
+        if escala < 1:                                 # preview: la copia liviana si el original es 4K
+            m = _proxy(m)
         k = entrada(["-ss", _f(c["desde"]), "-t", _f(c["hasta"] - c["desde"]), "-i", m["ruta"]])
         g.append(f"[{k}:v]setpts=(PTS-STARTPTS)/{vel:.4f},fps={fps},format=yuv420p[vr{i}]")
         g.append(_encuadre_clip(p, c, m, W, H, i))

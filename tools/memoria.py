@@ -14,7 +14,6 @@ Sin dependencias: usa la API de Windows con ctypes (en otro sistema, las funcion
 import ctypes
 import gc
 import os
-import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -59,9 +58,12 @@ def _estado():
 
 
 def libre_mb():
-    """Memoria física disponible (MB), o None si no se puede saber."""
+    """Memoria que de verdad se puede pedir (MB): la MENOR entre la física libre y la «comprometida» libre
+    (RAM + archivo de paginación). Un programa que reserva mucho (Roblox Studio llegó a 15 GB) deja la física
+    con ~600 MB pero la comprometida en cero, y entonces todo falla (Whisper: mkl_malloc; ffmpeg: get_buffer).
+    None si no se puede saber."""
     e = _estado()
-    return int(e.libre // 2**20) if e else None
+    return int(min(e.libre, e.pag_libre) // 2**20) if e else None
 
 
 def total_mb():
@@ -96,28 +98,54 @@ _CONOCIDOS = {"chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Fire
               "discord.exe": "Discord", "spotify.exe": "Spotify", "steam.exe": "Steam", "steamwebhelper.exe": "Steam",
               "teams.exe": "Teams", "ms-teams.exe": "Teams", "code.exe": "VS Code", "obs64.exe": "OBS",
               "robloxplayerbeta.exe": "Roblox", "robloxstudiobeta.exe": "Roblox Studio", "epicgameslauncher.exe": "Epic",
-              "telegram.exe": "Telegram", "zoom.exe": "Zoom", "capcut.exe": "CapCut", "photoshop.exe": "Photoshop"}
+              "telegram.exe": "Telegram", "blender.exe": "Blender", "sqlservr.exe": "SQL Server", "zoom.exe": "Zoom", "capcut.exe": "CapCut", "photoshop.exe": "Photoshop"}
+
+
+def _procesos():
+    """[(nombre_exe, MB reservados)] de todos los procesos que se dejan mirar (memoria privada = la que cuenta)."""
+    if not _WIN:
+        return []
+
+    class _ContEx(ctypes.Structure):
+        _fields_ = _Contadores._fields_ + [("privada", ctypes.c_size_t)]
+    psapi, k32 = ctypes.WinDLL("psapi"), ctypes.WinDLL("kernel32")
+    psapi.EnumProcesses.argtypes = [ctypes.POINTER(wt.DWORD), wt.DWORD, ctypes.POINTER(wt.DWORD)]
+    k32.OpenProcess.restype = wt.HANDLE
+    k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+    k32.CloseHandle.argtypes = [wt.HANDLE]
+    gpmi = psapi.GetProcessMemoryInfo
+    gpmi.argtypes = [wt.HANDLE, ctypes.POINTER(_ContEx), wt.DWORD]
+    ids = (wt.DWORD * 4096)()
+    usado = wt.DWORD()
+    if not psapi.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(usado)):
+        return []
+    out = []
+    for pid in ids[: usado.value // ctypes.sizeof(wt.DWORD)]:
+        h = k32.OpenProcess(0x1000 | 0x0010, False, pid)        # QUERY_LIMITED_INFORMATION | VM_READ
+        if not h:
+            continue
+        try:
+            buf = ctypes.create_unicode_buffer(512)
+            largo = wt.DWORD(512)
+            if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(largo)):
+                continue
+            c = _ContEx()
+            c.cb = ctypes.sizeof(_ContEx)
+            if gpmi(h, ctypes.byref(c), c.cb):
+                out.append((os.path.basename(buf.value), int(c.privada // 2**20)))
+        finally:
+            k32.CloseHandle(h)
+    return out
 
 
 def comilones(n=3):
-    """Los programas abiertos que más memoria usan (de los conocidos): [("Chrome", 1450), ...]."""
-    if not _WIN:
-        return []
-    try:
-        r = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10,
-                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except Exception:  # noqa: BLE001
-        return []
+    """Los programas abiertos que más memoria reservan (de los conocidos): [("Roblox Studio", 15165), ...]."""
     suma = {}
-    for linea in r.stdout.splitlines():
-        partes = [x.strip('"') for x in linea.split('","')]
-        if len(partes) < 5:
-            continue
-        nombre = _CONOCIDOS.get(partes[0].lower())
-        if not nombre:
-            continue
-        kb = int("".join(ch for ch in partes[4] if ch.isdigit()) or 0)
-        suma[nombre] = suma.get(nombre, 0) + kb // 1024
+    for exe, mb in _procesos():
+        nombre = _CONOCIDOS.get(exe.lower())
+        if nombre:
+            suma[nombre] = suma.get(nombre, 0) + mb
     return sorted(suma.items(), key=lambda x: -x[1])[:n]
 
 

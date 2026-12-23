@@ -1,0 +1,257 @@
+{
+ "nombre": "AMV épico (Ippo)",
+ "estilo": "B",
+ "cuando": "peleas, anime, gameplay con acción: edit de alta energía con una canción",
+ "medido": {
+  "referencia": "WhatsApp Video 2026-11-29 at 7.17.19 PM.mp4",
+  "duracion": 50.47,
+  "fps": 30.0,
+  "tamano": [
+   768,
+   576
+  ],
+  "recorte_medido": null,
+  "cortes": {
+   "total": 32,
+   "por_segundo": 0.63,
+   "tiempos": [
+    0.7,
+    1.733,
+    3.6,
+    4.567,
+    5.4,
+    7.733,
+    11.367,
+    12.567,
+    13.033,
+    13.367,
+    16.867,
+    17.567,
+    18.2,
+    20.567,
+    21.367,
+    22.033,
+    22.6,
+    23.433,
+    24.267,
+    24.4,
+    25.133,
+    25.767,
+    28.1,
+    28.867,
+    29.533,
+    31.633,
+    32.433,
+    33.9,
+    36.4,
+    37.567,
+    41.6,
+    46.2
+   ]
+  },
+  "tomas": {
+   "media": 1.529,
+   "mediana": 0.834,
+   "p10": 0.58,
+   "p90": 3.607,
+   "max": 4.6,
+   "lista": [
+    0.7,
+    1.033,
+    1.867,
+    0.967,
+    0.833,
+    2.333,
+    3.634,
+    1.2,
+    0.466,
+    0.334,
+    3.5,
+    0.7,
+    0.633,
+    2.367,
+    0.8,
+    0.666,
+    0.567,
+    0.833,
+    0.834,
+    0.133,
+    0.733,
+    0.634,
+    2.333,
+    0.767,
+    0.666,
+    2.1,
+    0.8,
+    1.467,
+    2.5,
+    1.167,
+    4.033,
+    4.6,
+    4.267
+   ]
+  },
+  "flashes": [],
+  "negro_seg": 5.03,
+  "color": {
+   "brillo": 102.9,
+   "saturacion": 52.7,
+   "calido": 18.6
+  },
+  "movimiento": 0.0319,
+  "texto": {
+   "fraccion_con_texto": 0.63
+  },
+  "ritmo": {
+   "bpm": 128.0,
+   "beat_s": 0.469,
+   "cortes_en_beat_80ms": 0.34,
+   "tomas_en_beats": [
+    1.49,
+    2.2,
+    3.98,
+    2.06,
+    1.78,
+    4.98,
+    7.75,
+    2.56,
+    0.99,
+    0.71,
+    7.47,
+    1.49,
+    1.35,
+    5.05,
+    1.71,
+    1.42,
+    1.21,
+    1.78,
+    1.78,
+    0.28,
+    1.56,
+    1.35,
+    4.98,
+    1.64,
+    1.42,
+    4.48,
+    1.71,
+    3.13,
+    5.33,
+    2.49,
+    8.6,
+    9.81,
+    9.1
+   ],
+   "caidas": [
+    35.67,
+    39.42,
+    46.92
+   ]
+  },
+  "sfx": {
+   "total": 46,
+   "por_segundo": 0.91,
+   "fraccion_cortes_con_sfx": 0.34
+  },
+  "cortes_en_beat_o_medio_beat_80ms": 0.84,
+  "secciones": {
+   "intro": {
+    "desde": 0.0,
+    "hasta": 35.67,
+    "cortes": 28,
+    "cortes_por_segundo": 0.78
+   },
+   "drop": {
+    "desde": 35.67,
+    "hasta": 46.2,
+    "cortes": 3,
+    "cortes_por_segundo": 0.28
+   },
+   "final": {
+    "desde": 46.2,
+    "hasta": 50.47,
+    "cortes": 1,
+    "cortes_por_segundo": 0.23
+   }
+  }
+ },
+ "observado": [
+  "Horizontal 4:3 (768x576), anime a pantalla completa, sin bordes.",
+  "Cambia de plano en cada palabra cantada: WIN-NER → TAKES → IT → ALL → AND THE; casi todos los cortes caen en el beat o en el medio beat (84 % a menos de 80 ms).",
+  "Planos de 1-2 beats (mediana 0,83 s a 128 BPM) con algunos planos largos de 4-8 beats en los momentos importantes (p90 3,6 s).",
+  "La letra de la canción en pantalla, palabra por palabra, GIGANTE y en el centro (63 % del tiempo con texto): neón amarillo/naranja, serif blanca con sombra, letras 3D; a veces la palabra se parte en dos líneas (WIN / NER).",
+  "Los planos son los momentos fuertes de la pelea: golpes, caídas, público, la cara del rival; en el orden de la pelea.",
+  "Color vivo y cálido (saturación 52,7, cálido +18,6), mucho movimiento (0,032).",
+  "Sin flashes blancos medidos; un cuadro blanco con letra («K») hace de destello entre dos planos.",
+  "Final: el plano del ganador (4,6 s) con la palabra ALL enorme, y luego negro ~5 s (logo de la cuenta, no se copia)."
+ ],
+ "reglas": {
+  "formato": "el del pedido (la referencia es horizontal)",
+  "relleno": "recorte",
+  "cortes": {
+   "rejilla": "medio beat de la canción del usuario",
+   "tomas_seg": [
+    1.033,
+    1.867,
+    0.967,
+    0.833,
+    2.333,
+    3.634,
+    1.2,
+    0.466,
+    0.334,
+    3.5,
+    0.7,
+    0.633,
+    2.367,
+    0.8,
+    0.666,
+    0.567,
+    0.833,
+    0.834,
+    0.133,
+    0.733,
+    0.634,
+    2.333,
+    0.767,
+    0.666,
+    2.1,
+    0.8,
+    1.467,
+    2.5,
+    1.167,
+    4.033
+   ],
+   "min_seg": 0.4,
+   "max_seg": 4.6,
+   "no_cortar_en_tomas_mas_cortas": true
+  },
+  "planos": "momentos fuertes (golpes.momentos), en orden del video, sin repetir; el golpe cae justo en el corte",
+  "rafaga_drop": true,
+  "golpes_al_ritmo": {
+   "zoom": true,
+   "sacudida": true,
+   "beats": "compas"
+  },
+  "texto": {
+   "letra": "palabra por palabra",
+   "tamano": "gigante",
+   "posicion": "centro",
+   "colores": [
+    "amarillo",
+    "naranja",
+    "blanco"
+   ],
+   "fraccion_objetivo": 0.6
+  },
+  "color": "vivo",
+  "final": {
+   "ultimo_plano_max_seg": 2.5,
+   "palabra_min_seg": 2.0,
+   "tamano": "gigante"
+  },
+  "tolerancia": {
+   "cortes_por_segundo": 0.35,
+   "mediana_toma": 0.35
+  }
+ }
+}

@@ -1089,6 +1089,198 @@ class AgenteEditor:
         return {"silencios": hechos["silencio"], "muletillas": hechos["muletilla"],
                 "segundos": round(antes - p.duracion(), 1), "duracion_total": round(p.duracion(), 2)}
 
+    def h_cortes_amv(self):
+        """Plantilla AMV (plantillas/amv.json, medida de tu AMV de Ippo): rehace la pista de video con planos cortos
+        de los momentos más fuertes, cada corte en un beat o medio beat de TU canción y con las duraciones de plano
+        de la referencia. Se queda el largo total (los textos del plan no se corren)."""
+        from tools import golpes
+        pl = _plantilla("amv")
+        p = self._p()
+        beats, _drops, bpm = self._ritmo_linea()
+        if len(beats) < 8:
+            raise ErrorEdicion("la canción no tiene un ritmo claro que pueda seguir: sin beats no puedo cortar como "
+                               "tu AMV (pásame otra canción)")
+        rej = sorted({round(b, 3) for b in beats} | {round((x + y) / 2, 3) for x, y in zip(beats, beats[1:])})
+        reg = pl["reglas"]["cortes"]
+        patron = [float(x) for x in reg["tomas_seg"] if float(x) >= 0.3] or [0.83]
+        mn, mx = float(reg["min_seg"]), float(reg["max_seg"])
+        ult_max = float(pl["reglas"]["final"]["ultimo_plano_max_seg"])
+        total = p.duracion()
+        lento = total * 0.85                    # la referencia se calma al final (planos largos del ganador)
+        ref_med = float(pl["medido"]["tomas"]["mediana"])
+
+        def armar(escala):
+            bordes, i = [0.0], 0
+            while total - bordes[-1] > ult_max:
+                prev = bordes[-1]
+                obj = patron[i % len(patron)] * escala
+                i += 1
+                if prev >= lento:
+                    obj = min(ult_max, max(obj * 1.5, 1.2))
+                cands = [g for g in rej if prev + mn <= g <= min(prev + mx, total - mn)]
+                t = min(cands, key=lambda g: abs(g - (prev + obj))) if cands else prev + obj
+                if t >= total - mn:
+                    break
+                bordes.append(round(t, 3))
+            bordes.append(round(total, 3))
+            return bordes, _mediana([y - x for x, y in zip(bordes, bordes[1:])])   # todo el edit, como la referencia
+        # comparar con la referencia ANTES de cortar: la rejilla de otra canción estira o acorta los planos (y a
+        # saltos de medio beat), así que se prueban escalas del patrón y se queda la que más se parece a tu AMV
+        # en plano mediano y en cortes por segundo
+        ref_cps = float(pl["medido"]["cortes"]["por_segundo"])
+        mejor = None
+        for k in range(51):
+            esc = 0.5 + k * 0.02
+            b_, med_ = armar(esc)
+            cps_ = (len(b_) - 2) / max(0.1, total)
+            err = abs(med_ - ref_med) / ref_med + 0.5 * abs(cps_ - ref_cps) / ref_cps + 0.02 * abs(esc - 1.0)
+            if mejor is None or err < mejor[0]:
+                mejor = (err, esc, b_, med_)
+        _err, escala, bordes, mediana = mejor
+        n = len(bordes) - 1
+        # momentos fuertes; los que caen en los tramos que eligió la IA pesan más (la IA elige momentos)
+        elegidos_ia = {}
+        for c, _s, _e in p.posiciones():
+            elegidos_ia.setdefault(p.d["medios"][c["medio"]]["ruta"], []).append((c["desde"], c["hasta"]))
+        cands = []
+        for med in p.d["medios"].values():
+            if not med["ruta"].lower().endswith(EXT_VIDEO):
+                continue
+            for x in golpes.momentos(med["ruta"], n=n * 2, min_sep=0.9, min_mov=0.3):
+                extra = 1.5 if any(a0 - 0.5 <= x["t"] <= b0 + 0.5 for a0, b0 in elegidos_ia.get(med["ruta"], [])) else 1.0
+                cands.append((x["fuerza"] * extra, med["ruta"], float(x["t"]), float(med["dur"])))
+        if len(cands) < 3:
+            raise ErrorEdicion("no encontré suficientes momentos fuertes en el video para los planos cortos")
+        cands.sort(key=lambda x: -x[0])
+        eleg = cands[:n]
+        while len(eleg) < n:                                  # pocos momentos: se repiten
+            eleg += cands[: n - len(eleg)]
+        eleg.sort(key=lambda x: (x[1], x[2]))                 # en el orden de la pelea
+        tramos = []
+        for k, (x0, x1) in enumerate(zip(bordes, bordes[1:])):
+            _f, ruta, t, dur_m = eleg[k]
+            d = x1 - x0
+            desde = max(0.0, min(t - min(0.25, d * 0.3), dur_m - d - 0.05))     # el golpe cae justo después del corte
+            tramos.append((ruta, round(desde, 3), round(desde + d, 3)))
+
+        def poner():
+            nuevos = []
+            for ruta, x0, x1 in tramos:
+                nuevos.append({"id": _id_corto("c"), "medio": p.registrar_medio(ruta), "desde": x0, "hasta": x1,
+                               "velocidad": 1.0, "volumen": 0.3})
+            p.pistas["video"][:] = nuevos
+        p._cambiar("cortes al beat (plantilla AMV)", poner)
+        internos = bordes[1:-1]
+        en_beat = sum(any(abs(b - g) <= 0.02 for g in rej) for b in internos)
+        return {"planos": n, "bpm": round(bpm or 0, 1), "en_beat": round(en_beat / max(1, len(internos)), 2),
+                "mediana": round(mediana, 2), "escala": round(escala, 2),
+                "cortes_por_segundo": round(len(internos) / max(0.1, total), 2)}
+
+    def _lenta_en_su_plano(self, t, factor=0.5):
+        """AMV: cámara lenta DENTRO del plano que está en t, sin cambiar su largo en la línea de tiempo (si el video
+        se alargara, todos los cortes de después dejarían de caer en el beat)."""
+        p = self._p()
+        try:
+            factor = max(0.25, min(1.0, float(factor or 0.5)))
+        except (TypeError, ValueError):
+            factor = 0.5
+        for c, a, b in p.posiciones():
+            if a - 1e-6 <= t < b and c.get("grupo") != "rafaga":
+                largo = b - a
+                c["velocidad"] = factor
+                c["hasta"] = round(c["desde"] + largo * factor, 3)
+                p.guardar()
+                self._turno.append(("camara_lenta", True, None))
+                self._hechos.append(("camara_lenta", {"inicio": round(a, 2), "fin": round(b, 2), "factor": factor},
+                                     {"ok": True}))
+                return True
+        return False
+
+    def _medir_edit(self):
+        """Cortes/seg y plano mediano del edit (sin la ráfaga), para comparar con la plantilla."""
+        p = self._p()
+        pos = p.posiciones()
+        tomas = [e - s for c, s, e in pos if c.get("grupo") != "rafaga" and e - s > 0.05]
+        cortes = len([1 for c, s, _e in pos[1:] if c.get("grupo") != "rafaga"])
+        return {"cortes_por_segundo": round(cortes / max(0.1, p.duracion()), 2),
+                "mediana": round(_mediana(tomas), 2) if tomas else None}
+
+    def h_plantilla_amv(self):
+        """Lo que falta de la plantilla AMV después del plan: letra de la canción gigante palabra por palabra,
+        ráfaga en el drop, golpes al ritmo, color vivo, y comparar el resultado con la referencia (y corregir)."""
+        pl = _plantilla("amv")
+        p = self._p()
+        hecho = {}
+        hechos_turno = {n for n, ok, _e in self._turno if ok}
+        if not any(c.get("grupo") == "rafaga" for c in p.pistas["video"]):
+            hecho["rafaga"] = self.ejecutar("rafaga", {})["ok"]
+        if "golpes_al_ritmo" not in hechos_turno:
+            hecho["golpes"] = self.ejecutar("golpes_al_ritmo", {"zoom": True, "sacudida": True, "beats": "compas"})["ok"]
+        if not p.pistas["subtitulos"]:
+            tx = pl["reglas"]["texto"]
+            r = self.ejecutar("subtitulos", {"modo": "letra", "palabras_por_frase": 1, "tamano": tx["tamano"],
+                                             "posicion": tx["posicion"], "color": tx["colores"][0]})
+            hecho["letra"] = r["ok"]
+            if r["ok"]:
+                p.d.setdefault("estilo_subtitulos", {})["todo_gigante"] = True     # como tu AMV: cada palabra enorme                       # las palabras que eligió la IA mandan: ahí no va la letra
+                plan = [(t["en"], t["en"] + t["dur"]) for t in p.pistas["texto"] if t.get("grupo") is None]
+                fin = min([t["en"] for t in p.pistas["texto"] if t.get("grupo") == "final"] or [p.duracion()])
+                p.pistas["subtitulos"][:] = [x for x in p.pistas["subtitulos"] if x["en"] < fin - 0.1 and not any(
+                    x["en"] < b and x["en"] + x["dur"] > a for a, b in plan)]
+                p.guardar()
+        if not any(e["tipo"] == pl["reglas"]["color"] for e in p.pistas["efectos"]):
+            p.agregar_efecto(pl["reglas"]["color"], 0.0, round(p.duracion(), 3))
+        # comparar con la referencia y corregir si se aleja mucho
+        ref = pl["medido"]["secciones"]["intro"]["cortes_por_segundo"]
+        ref_med = pl["medido"]["tomas"]["mediana"]
+        med = self._medir_edit()
+        tol = pl["reglas"]["tolerancia"]
+        corregido = False
+        if med["mediana"] and abs(med["mediana"] - ref_med) / ref_med > tol["mediana_toma"] * 1.6:
+            corregido = self.ejecutar("cortes_amv", {})["ok"]
+            med = self._medir_edit()
+        return {"medido": med, "referencia": {"cortes_por_segundo": ref, "mediana": ref_med},
+                "corregido": corregido, **hecho}
+
+    def h_plantilla_cinematico(self):
+        """Plantilla cinemática (plantillas/cinematico.json, medida de tu edit de Rango): color apagado, palabras clave
+        gigantes de colores, destellos en el drop y antes del final, y comparar el plano mediano con la referencia."""
+        pl = _plantilla("cinematico")
+        p = self._p()
+        total = p.duracion()
+        if not any(e["tipo"] == pl["reglas"]["color"] for e in p.pistas["efectos"]):
+            p.agregar_efecto(pl["reglas"]["color"], 0.0, round(total, 3))
+        colores = pl["reglas"]["palabras_clave"]["colores"]
+        claves = [t for t in p.pistas["texto"] if t.get("grupo") is None and not t.get("detras")]
+        fin_ = min([t["en"] for t in p.pistas["texto"] if t.get("grupo") == "final"] or [total])
+        if not claves:              # la IA no dio palabras: las frases cortas del propio diálogo, gigantes
+            cortas = [x for x in p.pistas["subtitulos"]
+                      if 1 <= len(re.findall(r"\w+", x["texto"])) <= 3 and x["en"] + 1.0 < fin_]
+            elegidas = []
+            for x in sorted(cortas, key=lambda x: x["en"]):
+                if all(abs(x["en"] - y["en"]) > 6.0 for y in elegidas):
+                    elegidas.append(x)
+            for k, x in enumerate(elegidas[:4]):
+                tid = p.agregar_texto(x["texto"].strip().upper() if k % 2 == 0 else x["texto"].strip(),
+                                      en=round(x["en"], 3), dur=round(max(1.2, min(2.5, x["dur"] + 0.6)), 3),
+                                      posicion="centro", tamano="gigante", color=colores[k % len(colores)])
+                claves.append(p.buscar(tid)[2])
+        for k, t in enumerate(claves[: pl["reglas"]["palabras_clave"]["max"]]):
+            t["tamano"] = "gigante"
+            if t.get("color") in (None, "blanco"):
+                t["color"] = colores[k % len(colores)]
+        p.guardar()
+        destellos = []
+        _b, drops, _bpm = self._ritmo_linea()
+        fin = min([e["en"] for e in p.pistas["efectos"] if e.get("grupo") == "final"] or [total])
+        for t in ([drops[0]] if drops and drops[0] < fin - 2 else []) + ([fin - 0.15] if fin < total else []):
+            if not any(e["tipo"] == "destello" and abs(e["en"] - t) < 0.5 for e in p.pistas["efectos"]):
+                p.agregar_efecto("destello", round(max(0.0, t), 3), 0.12, 1.0)
+                destellos.append(round(t, 2))
+        med = self._medir_edit()
+        return {"medido": med, "referencia": {"mediana": pl["medido"]["tomas"]["mediana"]},
+                "destellos": destellos, "palabras": len(claves)}
+
     def h_plantilla_motion(self):
         """Reglas fijas de plantillas/motion_youtuber.json: sin silencios ni trabas, y de lo que DICE la persona
         salen los motion graphics (Remotion): palabras clave con icono a pantalla completa, números gigantes, listas
@@ -1536,11 +1728,28 @@ class AgenteEditor:
         self._estado("Luna está planeando el edit…")
         plan = self._ia(PL.componer(partes) + "\n" + CONTRATO_PLAN, usuario, 3500)
         self._estilo_turno = _estilo_pedido(pedido)
-        if self._estilo_turno in ("viaje", "vlog", "motion") and not re.search(r"horizontal|16:9|\byoutube\b|apaisad",
+        if self._estilo_turno in ("viaje", "vlog", "motion", "cinematico") and not re.search(r"horizontal|16:9|\byoutube\b|apaisad",
                                                                               _n(pedido)):
             plan["formato"] = "vertical"                     # las plantillas C/D/E son de Reels/TikTok (9:16)
-            if not re.search(r"desenfoc|borros|fondo", _n(pedido)):            # llenan la pantalla
+            if self._estilo_turno == "cinematico":     # la referencia: franja central con fondo desenfocado
+                plan["relleno"] = "desenfoque"
+            elif not re.search(r"desenfoc|borros|fondo", _n(pedido)):          # llenan la pantalla
                 plan["relleno"] = "recorte" if self._estilo_turno == "viaje" else "seguir"
+            if self._estilo_turno == "cinematico":     # plantilla cinematico.json: planos largos, sin ráfaga
+                plan["rafaga_drop"] = None
+                plan["golpes_al_ritmo"] = None
+                _partir_cine(plan, mapas)              # un plano por frase del diálogo (~3,7 s), no clips de 14 s
+                for c in plan.get("clips") or []:
+                    try:
+                        if float(c["hasta"]) - float(c["desde"]) < 1.4:
+                            c["hasta"] = float(c["desde"]) + 1.4
+                    except (KeyError, TypeError, ValueError):
+                        pass
+                if not isinstance(plan.get("subtitulos"), dict) or not plan["subtitulos"].get("modo"):
+                    plan["subtitulos"] = dict(_plantilla("cinematico")["reglas"]["subtitulos"], palabras_por_frase=4)
+                fin_ = plan.get("final") if isinstance(plan.get("final"), dict) else {}
+                plan["final"] = dict(fin_, palabra=fin_.get("palabra") or "HISTORIA", color="rojo",
+                                     dur=max(3.0, float(fin_.get("dur") or 3.0)))
             if self._estilo_turno == "motion":
                 # los gráficos ya muestran las palabras: sin textos gigantes del plan ni subtítulos (salvo que los pida)
                 plan["textos"] = []
@@ -1555,6 +1764,10 @@ class AgenteEditor:
             self.ejecutar("plantilla_vlog", {})
         if self.proyecto is not None and self._estilo_turno == "motion":
             self.ejecutar("plantilla_motion", {})
+        if self.proyecto is not None and self._estilo_turno == "amv" and self.proyecto.pistas["musica"]:
+            self.ejecutar("plantilla_amv", {})
+        if self.proyecto is not None and self._estilo_turno == "cinematico":
+            self.ejecutar("plantilla_cinematico", {})
         if self.proyecto is not None and self._estilo_turno == "viaje":
             fin_ = plan.get("final") if isinstance(plan.get("final"), dict) else {}
             self.ejecutar("plantilla_viaje", {"titulo": fin_.get("palabra")})
@@ -1606,8 +1819,11 @@ class AgenteEditor:
             if k is None:
                 self._turno.append((que, False, f"iba en el clip {item.get('clip')} del plan, que no se pudo poner"))
                 return None
-            return round(pos[k][1] + float(item.get("en") or 0.0), 3)
+            # las transiciones acortan el video después de calcular «pos»: nunca fuera del final
+            return round(max(0.0, min(pos[k][1] + float(item.get("en") or 0.0), self.proyecto.duracion() - 0.6)), 3)
         for t in plan.get("transiciones") or []:
+            if self._estilo_turno == "amv" and plan.get("musica"):
+                break                                   # tu AMV: cortes secos al beat (y la pista se rehace)
             k = real(t.get("despues_de_clip", 0))
             if k is not None and 0 <= k < len(ids) - 1:
                 self.ejecutar("transicion", {"id": ids[k], "tipo": t.get("tipo", "fundido"), "dur": t.get("dur", 0.4)})
@@ -1633,6 +1849,8 @@ class AgenteEditor:
                 if self.ejecutar("poner_musica", args)["ok"]:
                     self.notas.append(f"no encontré «{mu.get('consulta') or mu.get('archivo')}» en tu PC, así que "
                                       f"generé una pista {args['genero']} sin derechos")
+        if self._estilo_turno == "amv" and self.proyecto.pistas["musica"]:
+            self.ejecutar("cortes_amv", {})          # los textos del plan siguen en su segundo (pos es el de antes)
         rf = plan.get("rafaga_drop")
         if isinstance(rf, dict):
             self.ejecutar("rafaga", {"dur": rf.get("dur", 1.2), "cada": rf.get("cada", 0.15), "en": rf.get("en")})
@@ -1661,6 +1879,9 @@ class AgenteEditor:
         lentas = [(t_linea(c, "velocidad"), c) for c in plan.get("camara_lenta") or []]
         fin_ = plan.get("final")
         for ini, c in sorted([x for x in lentas if x[0] is not None], key=lambda x: -x[0]):
+            if self._estilo_turno == "amv" and self.proyecto.pistas["musica"]:
+                self._lenta_en_su_plano(ini, c.get("factor", 0.5))     # sin correr los cortes del beat
+                continue
             self.ejecutar("velocidad", {"inicio": ini, "fin": ini + float(c.get("dur") or 1.0),
                                         "factor": c.get("factor", 0.5)})
         if isinstance(fin_, dict) and fin_.get("palabra"):     # el cierre va después de todo (ya con la duración final)
@@ -1958,6 +2179,9 @@ def _describir(hechos, p=None):
                 continue
             en = it["en"] if it else a.get("inicio")
             efectos.append(f"{r.get('tipo')} en {_s(en)}" + (f" ({_s(it['dur'])})" if it else ""))
+        elif nombre == "camara_lenta":
+            out.append(f"Cámara lenta x{float(a.get('factor') or 0.5):g} dentro del plano de {_s(a.get('inicio'))} a "
+                       f"{_s(a.get('fin'))} (sin alargar el video: los cortes siguen en el beat).")
         elif nombre == "velocidad":
             f = float(a.get("factor") or 1)
             out.append(f"{'Cámara lenta' if f < 1 else 'Acelerado'} x{f:g} de {_s(a.get('inicio'))} a "
@@ -2011,6 +2235,22 @@ def _describir(hechos, p=None):
             if r.get("segundos"):
                 out.append(f"Quité {r.get('silencios')} silencio(s) y {r.get('muletillas')} muletilla(s)/traba(s): "
                            f"{r.get('segundos')} s menos.")
+        elif nombre == "cortes_amv":
+            out.append(f"Cortes como tu AMV: {r.get('planos')} planos de los momentos más fuertes, "
+                       f"{round(100 * (r.get('en_beat') or 0))} % de los cortes en un beat o medio beat de la canción "
+                       f"({r.get('bpm')} BPM), plano mediano {r.get('mediana')} s.")
+        elif nombre == "plantilla_amv":
+            m, ref = r.get("medido") or {}, r.get("referencia") or {}
+            out.append(f"Comparado con tu AMV: {m.get('cortes_por_segundo')} cortes/s (tu referencia "
+                       f"{ref.get('cortes_por_segundo')}), plano mediano {m.get('mediana')} s (referencia "
+                       f"{ref.get('mediana')} s)" + (" — lo corregí porque se alejaba" if r.get("corregido") else "")
+                       + "; color vivo.")
+        elif nombre == "plantilla_cinematico":
+            m, ref = r.get("medido") or {}, r.get("referencia") or {}
+            out.append(f"Estilo de tu edit de Rango: plano mediano {m.get('mediana')} s (referencia "
+                       f"{ref.get('mediana')} s), color de cine apagado"
+                       + (f", destellos en {', '.join(f'{d} s' for d in r['destellos'])}" if r.get("destellos") else "")
+                       + ".")
         elif nombre == "plantilla_motion":
             nom = {"tarjeta": "palabra clave a pantalla completa", "numero": "número gigante", "lista": "lista en ramas",
                    "junto": "palabra junto a la persona"}
@@ -2309,6 +2549,117 @@ def _ajustar_tramo(ruta, desde, hasta, notas=None):
 
 
 # ---------------------------------------------------------------------------------------- análisis local
+def _partir_cine(plan, mapas, largo=3.7, maximo=6.0, minimo=1.4):
+    """Estilo A (tu edit de Rango: plano mediano 3,7 s, máximo ~11 s): cada clip largo del plan se parte en planos
+    que siguen el diálogo (una frase o dos por plano, saltando las pausas). Sin diálogo: trozos de ~3,7 s con un
+    salto entre ellos. Los textos/efectos del plan se pasan al plano que tiene su momento del video."""
+    clips = plan.get("clips") or []
+    nuevos, mapa_idx = [], []                 # mapa_idx[k_viejo] = [(k_nuevo, desde, hasta), ...]
+    for c in clips:
+        try:
+            a0, b0 = float(c["desde"]), float(c["hasta"])
+        except (KeyError, TypeError, ValueError):
+            mapa_idx.append([(len(nuevos), None, None)])
+            nuevos.append(c)
+            continue
+        try:
+            i = int(c.get("archivo") or 1) - 1
+        except (TypeError, ValueError):
+            i = 0
+        m = mapas[max(0, min(len(mapas) - 1, i))][1] if mapas else {}
+        dur_v = float(m.get("duracion") or 0)
+        if dur_v and b0 > dur_v:                   # la IA pidió tiempos fuera del video: dentro, antes de partir
+            largo_c = min(b0 - a0, dur_v)
+            a0, b0 = max(0.0, min(a0, dur_v - largo_c)), min(b0, dur_v)
+            if b0 - a0 < 1.0:
+                a0, b0 = max(0.0, dur_v - largo_c), dur_v
+        if b0 - a0 <= maximo:
+            mapa_idx.append([(len(nuevos), a0, b0)])
+            nuevos.append(c)
+            continue
+        piezas = []
+        for f in m.get("frases") or []:
+            if not (a0 <= float(f["inicio"]) < b0 - 0.5):
+                continue
+            x, y = max(a0, float(f["inicio"]) - 0.2), min(b0, float(f["fin"]) + 0.3)
+            if piezas and (x - piezas[-1][1] < 0.4 or piezas[-1][1] - piezas[-1][0] < minimo) and y - piezas[-1][0] <= maximo:
+                piezas[-1] = (piezas[-1][0], y)
+            else:
+                piezas.append((x, y))
+        piezas = [(x, y) for x, y in piezas if y - x >= minimo]
+        # los tramos sin diálogo (de 2,5 s o más) también son planos: trozos de ~3,7 s con un salto entre ellos
+        huecos, t_ = [], a0
+        for x, y in piezas + [(b0, b0)]:
+            if x - t_ >= 2.5:
+                huecos.append((t_, x))
+            t_ = max(t_, y)
+        for h0, h1 in huecos:
+            t = h0 + 0.2
+            while t + minimo <= h1:
+                piezas.append((t, min(h1, t + largo)))
+                t += largo + 0.8
+        piezas.sort()
+        partes = []
+        for x, y in piezas:                        # una frase larguísima: en trozos de hasta «maximo»
+            while y - x > maximo + minimo:
+                partes.append((x, x + largo))
+                x += largo
+            partes.append((x, y))
+        ya = {(round(float(n_["desde"]), 1), round(float(n_["hasta"]), 1)) for n_ in nuevos if "desde" in n_}
+        partes = [(x, y) for x, y in partes if (round(x, 1), round(y, 1)) not in ya]
+        if not partes:                             # todo repetido (dos clips de la IA en el mismo tramo): fuera
+            mapa_idx.append([(max(0, len(nuevos) - 1), None, None)])
+            continue
+        mapa_idx.append([(len(nuevos) + k, x, y) for k, (x, y) in enumerate(partes)])
+        nuevos += [dict(c, desde=round(x, 2), hasta=round(y, 2)) for x, y in partes]
+    if len(nuevos) == len(clips):
+        return
+    plan["clips"] = nuevos
+
+    def mover(item, campo_clip="clip", con_en=True):
+        try:
+            k = int(item.get(campo_clip) or 0)
+        except (TypeError, ValueError):
+            return
+        if not 0 <= k < len(mapa_idx):
+            return
+        piezas_k = mapa_idx[k]
+        if len(piezas_k) == 1 or not con_en:
+            item[campo_clip] = piezas_k[0][0] if campo_clip == "clip" else piezas_k[-1][0]
+            return
+        a0 = float(clips[k]["desde"])
+        t_src = a0 + float(item.get("en") or 0.0)
+        kk, x, y = min(piezas_k, key=lambda p_: 0 if p_[1] <= t_src < p_[2] else min(abs(t_src - p_[1]), abs(t_src - p_[2])))
+        item["clip"] = kk
+        item["en"] = round(max(0.0, min(t_src, y - 0.3) - x), 2)
+    for lista in ("textos", "efectos", "camara_lenta"):
+        for it in plan.get(lista) or []:
+            if isinstance(it, dict):
+                mover(it)
+    for it in plan.get("transiciones") or []:
+        if isinstance(it, dict):
+            mover(it, "despues_de_clip", con_en=False)
+    mu = plan.get("musica")
+    if isinstance(mu, dict) and mu.get("drop_en_clip") is not None:
+        d = {"clip": mu["drop_en_clip"]}
+        mover(d, con_en=False)
+        mu["drop_en_clip"] = d["clip"]
+
+
+def _mediana(v):
+    v = sorted(v)
+    n = len(v)
+    return (v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2) if n else 0.0
+
+
+def _plantilla(nombre):
+    """plantillas/<nombre>.json (medidas y reglas sacadas de las referencias del usuario)."""
+    ruta = RAIZ / "plantillas" / f"{nombre}.json"
+    if not ruta.is_file():
+        raise ErrorEdicion(f"falta la plantilla {ruta.name}")
+    return json.loads(ruta.read_text(encoding="utf-8"))
+
+
 def _id_corto(prefijo):
     from tools.proyecto import _id
     return _id(prefijo)

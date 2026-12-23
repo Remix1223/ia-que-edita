@@ -23,7 +23,7 @@ NEON = {"amarillo": (255, 214, 30), "naranja": (255, 120, 10), "rojo": (255, 30,
         "rosa": (255, 60, 200), "azul": (40, 140, 255), "verde": (40, 255, 120), "morado": (170, 60, 255),
         "dorado": (255, 190, 60)}
 TAM = {"chico": 0.045, "mediano": 0.075, "grande": 0.11, "gigante": 0.16}
-VERSION = 8          # súbelo si cambia el dibujo (invalida la caché de cuadros)
+VERSION = 10         # súbelo si cambia el dibujo (invalida la caché de cuadros)
 # palabras clave: la fuente cambia con la emoción (sección 3, estilo A del prompt)
 FUENTE_EMOCION = {"fuerte": "anton", "solemne": "cinzel", "poetica": "pacifico"}
 COLOR_EMOCION = {"fuerte": "rojo", "solemne": "amarillo", "poetica": "rojo"}
@@ -42,10 +42,11 @@ GIGANTE_MAX = 0.34          # …pero la letra nunca más alta que 34 % del anch
 
 def tam_px(texto, W, tamano, fuente):
     """Tamaño de letra en píxeles. «gigante» se ajusta al texto para llenar ~85 % del ancho (no un tamaño fijo)."""
-    if tamano not in ("gigante", "letra"):
+    if tamano not in ("gigante", "letra", "enorme"):
         return max(18, int(W * TAM.get(tamano, 0.11)))
-    # «letra»: cada palabra de la canción grande (~62 % del ancho); «gigante»: ~85 % (palabras en un golpe)
-    ancho_obj, tope = (GIGANTE_ANCHO, GIGANTE_MAX) if tamano == "gigante" else (0.62, 0.22)
+    # «letra»: cada palabra de la canción grande (~62 % del ancho); «gigante»: ~85 % (palabras en un golpe);
+    # «enorme»: la letra del AMV de referencia, que llena el cuadro (92 % del ancho y hasta 62 % de alto de letra)
+    ancho_obj, tope = {"gigante": (GIGANTE_ANCHO, GIGANTE_MAX), "enorme": (0.92, 0.62)}.get(tamano, (0.62, 0.22))
     lo, hi = int(W * 0.05), int(W * tope)
     while hi - lo > 2:                                   # búsqueda binaria del tamaño más grande que entra
         mid = (lo + hi) // 2
@@ -190,6 +191,9 @@ def _cuadros_pop(t, W, fps):
     emo = t.get("emocion")
     fuente = t.get("fuente") or FUENTE_EMOCION.get(emo, "anton")
     base = solido(t["texto"], W, t.get("tamano", "gigante"), t.get("color") or COLOR_EMOCION.get(emo, "rojo"), fuente)
+    caja = base.getchannel("A").getbbox()               # sin el lienzo vacío de alrededor: medir lo que se ve
+    if caja:
+        base = base.crop(caja)
     tope = W * 0.94 / max(ESCALA_POP)                   # que ni el pico del «pop» se salga del video
     if base.size[0] > tope:
         base = _escalada(base, tope / base.size[0])
@@ -349,11 +353,11 @@ def _recortar(cs, dur):
     return out
 
 
-def secuencia_letra(palabras, W, H, fps, carpeta: Path, total, tamano="gigante", golpes=()) -> Path:
+def secuencia_letra(palabras, W, H, fps, carpeta: Path, total, tamano="gigante", golpes=(), todo_gigante=False) -> Path:
     """palabras = [{"texto", "en", "dur"}] (segundos de la línea de tiempo) -> .ffconcat de UNA sola entrada,
     lienzo W x 42% de H, con huecos transparentes entre palabras. golpes = segundos donde hay un golpe/drop:
     la palabra que cae ahí sale más grande."""
-    clave = hashlib.md5(json.dumps([VERSION, palabras, W, H, fps, total, tamano, list(golpes)]).encode()).hexdigest()[:12]
+    clave = hashlib.md5(json.dumps([VERSION, palabras, W, H, fps, total, tamano, list(golpes), todo_gigante]).encode()).hexdigest()[:12]
     carpeta = Path(carpeta) / f"letra_{clave}"
     lista = carpeta / "lista.ffconcat"
     if lista.is_file():
@@ -394,10 +398,13 @@ def secuencia_letra(palabras, W, H, fps, carpeta: Path, total, tamano="gigante",
         txt = _partir(pw["texto"])
         txt = txt.upper() if look["mayus"] else txt
         golpe = any(abs(g - en) <= 0.12 for g in golpes)
-        tam = "gigante" if golpe else ("letra" if tamano in ("grande", "gigante", "letra") else tamano)
+        tam = "enorme" if todo_gigante else ("gigante" if golpe else
+                                             ("letra" if tamano in ("grande", "gigante", "letra") else tamano))
         tt = {"texto": txt, "dur": dur, "tamano": tam, "color": look["color"], "fuente": look["fuente"],
               "estilo": look["estilo"], "animacion": "neon" if look["estilo"] == "neon" else "pop", "corto": True}
         cs = _recortar(cuadros(tt, W, fps), dur)
+        if tam == "enorme":
+            cs = _sin_margen(cs)
         if golpe:                                       # la palabra del golpe vibra unos cuadros
             cs = [(_vibrar(img, k), d) if k < 6 else (img, d) for k, (img, d) in enumerate(cs)]
         for img, d in cs:
@@ -407,6 +414,24 @@ def secuencia_letra(palabras, W, H, fps, carpeta: Path, total, tamano="gigante",
     lineas.append(f"file '{vacio.as_posix()}'")
     lista.write_text("\n".join(lineas) + "\n", encoding="utf-8")
     return lista
+
+
+def _sin_margen(cs):
+    """Recorta los cuadros de una palabra a lo que se VE (el neón trae un margen enorme para el brillo, y al
+    encajarla en el video se achicaba). La misma caja para todos los cuadros: la animación no salta."""
+    if len({img.size for img, _d in cs}) > 1:      # el «pop» cambia de tamaño y ya viene ajustado
+        return cs
+    caja = None
+    for img, _d in cs:
+        b = img.getchannel("A").point(lambda v: 255 if v > 110 else 0).getbbox()     # sin el brillo tenue
+        if b:
+            caja = b if caja is None else (min(caja[0], b[0]), min(caja[1], b[1]), max(caja[2], b[2]), max(caja[3], b[3]))
+    if not caja:
+        return cs
+    w0, h0 = cs[0][0].size
+    pad = max(4, (caja[3] - caja[1]) // 10)
+    caja = (max(0, caja[0] - pad), max(0, caja[1] - pad), min(w0, caja[2] + pad), min(h0, caja[3] + pad))
+    return [(img.crop(caja), d) for img, d in cs]
 
 
 def _vibrar(img, k):

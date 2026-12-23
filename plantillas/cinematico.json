@@ -1,0 +1,178 @@
+{
+ "nombre": "Cinemático emocional (Rango)",
+ "estilo": "A",
+ "cuando": "diálogos, escenas emotivas, historia de un personaje",
+ "medido": {
+  "referencia": "WhatsApp Video 2026-11-29 at 7.17.10 PM.mp4",
+  "duracion": 61.43,
+  "fps": 30.0,
+  "tamano": [
+   478,
+   850
+  ],
+  "recorte_medido": [
+   0,
+   262,
+   478,
+   326
+  ],
+  "cortes": {
+   "total": 14,
+   "por_segundo": 0.23,
+   "tiempos": [
+    7.4,
+    7.867,
+    9.1,
+    12.8,
+    14.867,
+    19.8,
+    21.467,
+    26.767,
+    30.1,
+    33.867,
+    37.4,
+    40.567,
+    46.1,
+    49.867
+   ]
+  },
+  "tomas": {
+   "media": 4.096,
+   "mediana": 3.7,
+   "p10": 1.407,
+   "p90": 6.653,
+   "max": 11.566,
+   "lista": [
+    7.4,
+    0.467,
+    1.233,
+    3.7,
+    2.067,
+    4.933,
+    1.667,
+    5.3,
+    3.333,
+    3.767,
+    3.533,
+    3.167,
+    5.533,
+    3.767,
+    11.566
+   ]
+  },
+  "flashes": [
+   12.8,
+   46.1
+  ],
+  "negro_seg": 8.33,
+  "color": {
+   "brillo": 139.1,
+   "saturacion": 37.4,
+   "calido": 5.4
+  },
+  "movimiento": 0.0116,
+  "texto": {
+   "fraccion_con_texto": 0.75
+  },
+  "ritmo": {
+   "bpm": 81.2,
+   "beat_s": 0.739,
+   "cortes_en_beat_80ms": 0.21,
+   "tomas_en_beats": [
+    10.01,
+    0.63,
+    1.67,
+    5.0,
+    2.8,
+    6.67,
+    2.25,
+    7.17,
+    4.51,
+    5.1,
+    4.78,
+    4.28,
+    7.48,
+    5.1,
+    15.64
+   ],
+   "caidas": [
+    5.96,
+    38.49,
+    47.36
+   ]
+  },
+  "sfx": {
+   "total": 58,
+   "por_segundo": 0.94,
+   "fraccion_cortes_con_sfx": 0.07
+  },
+  "secciones": {
+   "intro": {
+    "desde": 0.0,
+    "hasta": 7.4,
+    "cortes": 0,
+    "cortes_por_segundo": 0.0
+   },
+   "drop": {
+    "desde": 7.4,
+    "hasta": 52.0,
+    "cortes": 14,
+    "cortes_por_segundo": 0.31
+   },
+   "final": {
+    "desde": 52.0,
+    "hasta": 61.43,
+    "cortes": 0,
+    "cortes_por_segundo": 0.0
+   }
+  }
+ },
+ "observado": [
+  "Vertical 478x850: la película en una franja central (y 262-588) y arriba/abajo la misma imagen desenfocada.",
+  "Planos LARGOS que siguen el diálogo, no el beat (mediana 3,7 s; solo 21-36 % de los cortes en el beat).",
+  "Empieza oscuro (7,4 s el primer plano) con «¿Quién soy?» en amarillo cursiva.",
+  "Subtítulos del diálogo siempre (75 % con texto): cursiva blanca pequeña abajo de la franja.",
+  "Palabras clave grandes de colores sobre la imagen: «NO SOY NADIE.» rojo con borde, «UN IMPOSTOR» rojo, «un héroe» azul, «Exacto.» rojo cursiva, «ESTA» / «AQUI» amarillas en planos seguidos.",
+  "Dos destellos blancos (12,8 s y 46,1 s) en los cambios de parte.",
+  "Color apagado y algo cálido (saturación 37, cálido +5).",
+  "Final: «HISTORIA» en rojo parpadeando y cambiando de fuente, primero sobre la imagen y luego sobre negro ~8 s; la música sigue y se apaga."
+ ],
+ "reglas": {
+  "formato": "vertical",
+  "relleno": "desenfoque",
+  "cortes": {
+   "rejilla": "frases del diálogo (no el beat)",
+   "min_seg": 1.4,
+   "mediana_seg": 3.7,
+   "max_seg": 11.6
+  },
+  "subtitulos": {
+   "modo": "dialogo",
+   "tamano": "chico",
+   "posicion": "abajo",
+   "fuente": "cormorant",
+   "color": "blanco"
+  },
+  "palabras_clave": {
+   "tamano": "gigante",
+   "colores": [
+    "rojo",
+    "amarillo",
+    "azul"
+   ],
+   "max": 6
+  },
+  "flashes": "en el drop de la música y antes del final",
+  "color": "cine",
+  "rafaga_drop": false,
+  "golpes_al_ritmo": false,
+  "final": {
+   "palabra_color": "rojo",
+   "animacion": "glitch_fuentes",
+   "dur_min": 3.0
+  },
+  "tolerancia": {
+   "mediana_toma_min": 2.0
+  }
+ }
+}

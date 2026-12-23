@@ -387,7 +387,8 @@ def construir(p: Proyecto, escala=1.0, fps=None):
         negro = min([e["en"] for e in p.pistas["efectos"] if e["tipo"] == "fundido_negro"] + [total])
         lista = TA.secuencia_letra([{"texto": s["texto"], "en": s["en"], "dur": min(s["dur"], negro - s["en"])}
                                     for s in p.pistas["subtitulos"] if s["en"] < negro - 0.1],   # el final va limpio
-                                   W, H, fps, cache, total, est.get("tamano", "grande"), est.get("golpes") or ())
+                                   W, H, fps, cache, total, est.get("tamano", "grande"), est.get("golpes") or (),
+                                   todo_gigante=bool(est.get("todo_gigante")))     # AMV: cada palabra enorme
         k = entrada(["-f", "concat", "-safe", "0", "-i", str(lista)])
         alto = int(H * 0.42) // 2 * 2
         y = {"arriba": int(H * 0.04), "centro": (H - alto) // 2, "abajo": int(H * 0.56)}.get(

@@ -124,6 +124,9 @@ def _tramo(ruta, desde, dur):
     cmd += ["-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"]
     r = subprocess.run(cmd, capture_output=True, timeout=300,
                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0 or len(r.stdout) < 3200:       # sin esto, un error se guardaba como «no se oye voz»
+        motivo = r.stderr.decode("utf-8", "replace").strip()[-200:] or "el tramo salió vacío"
+        raise RuntimeError(f"no se pudo leer el audio de la canción ({motivo})")
     return np.frombuffer(r.stdout, dtype=np.int16).astype(np.float32) / 32768.0
 
 

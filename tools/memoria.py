@@ -16,11 +16,12 @@ import gc
 import os
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 
 _CANDADO = threading.RLock()
 _WIN = os.name == "nt"
-_registro = []                    # [(paso, segundos, libre_antes, libre_min)] para medir pruebas
+_registro = deque(maxlen=200)     # [(paso, segundos, libre_antes, libre_min)] (los últimos, para medir)
 
 
 class PocaMemoria(RuntimeError):
@@ -40,11 +41,19 @@ if _WIN:
                     ("a", ctypes.c_size_t), ("b", ctypes.c_size_t), ("c", ctypes.c_size_t), ("d", ctypes.c_size_t),
                     ("archivo", ctypes.c_size_t), ("pico_archivo", ctypes.c_size_t)]
 
+    class _ContadoresEx(ctypes.Structure):                  # + memoria privada (la que de verdad reserva)
+        _fields_ = _Contadores._fields_ + [("privada", ctypes.c_size_t)]
+
     _k32 = ctypes.WinDLL("kernel32")
     _psapi = ctypes.WinDLL("psapi")
     _k32.GetCurrentProcess.restype = wt.HANDLE
-    _psapi.GetProcessMemoryInfo.argtypes = [wt.HANDLE, ctypes.POINTER(_Contadores), wt.DWORD]
+    _k32.OpenProcess.restype = wt.HANDLE
+    _k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    _k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
+    _k32.CloseHandle.argtypes = [wt.HANDLE]
+    _psapi.GetProcessMemoryInfo.argtypes = [wt.HANDLE, ctypes.c_void_p, wt.DWORD]
     _psapi.EmptyWorkingSet.argtypes = [wt.HANDLE]
+    _psapi.EnumProcesses.argtypes = [ctypes.POINTER(wt.DWORD), wt.DWORD, ctypes.POINTER(wt.DWORD)]
 
 
 def _estado():
@@ -98,44 +107,34 @@ _CONOCIDOS = {"chrome.exe": "Chrome", "msedge.exe": "Edge", "firefox.exe": "Fire
               "discord.exe": "Discord", "spotify.exe": "Spotify", "steam.exe": "Steam", "steamwebhelper.exe": "Steam",
               "teams.exe": "Teams", "ms-teams.exe": "Teams", "code.exe": "VS Code", "obs64.exe": "OBS",
               "robloxplayerbeta.exe": "Roblox", "robloxstudiobeta.exe": "Roblox Studio", "epicgameslauncher.exe": "Epic",
-              "telegram.exe": "Telegram", "blender.exe": "Blender", "sqlservr.exe": "SQL Server", "zoom.exe": "Zoom", "capcut.exe": "CapCut", "photoshop.exe": "Photoshop"}
+              "telegram.exe": "Telegram", "blender.exe": "Blender", "sqlservr.exe": "SQL Server", "zoom.exe": "Zoom",
+              "capcut.exe": "CapCut", "photoshop.exe": "Photoshop"}
 
 
 def _procesos():
     """[(nombre_exe, MB reservados)] de todos los procesos que se dejan mirar (memoria privada = la que cuenta)."""
     if not _WIN:
         return []
-
-    class _ContEx(ctypes.Structure):
-        _fields_ = _Contadores._fields_ + [("privada", ctypes.c_size_t)]
-    psapi, k32 = ctypes.WinDLL("psapi"), ctypes.WinDLL("kernel32")
-    psapi.EnumProcesses.argtypes = [ctypes.POINTER(wt.DWORD), wt.DWORD, ctypes.POINTER(wt.DWORD)]
-    k32.OpenProcess.restype = wt.HANDLE
-    k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
-    k32.QueryFullProcessImageNameW.argtypes = [wt.HANDLE, wt.DWORD, wt.LPWSTR, ctypes.POINTER(wt.DWORD)]
-    k32.CloseHandle.argtypes = [wt.HANDLE]
-    gpmi = psapi.GetProcessMemoryInfo
-    gpmi.argtypes = [wt.HANDLE, ctypes.POINTER(_ContEx), wt.DWORD]
     ids = (wt.DWORD * 4096)()
     usado = wt.DWORD()
-    if not psapi.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(usado)):
+    if not _psapi.EnumProcesses(ids, ctypes.sizeof(ids), ctypes.byref(usado)):
         return []
     out = []
     for pid in ids[: usado.value // ctypes.sizeof(wt.DWORD)]:
-        h = k32.OpenProcess(0x1000 | 0x0010, False, pid)        # QUERY_LIMITED_INFORMATION | VM_READ
+        h = _k32.OpenProcess(0x1000 | 0x0010, False, pid)       # QUERY_LIMITED_INFORMATION | VM_READ
         if not h:
             continue
         try:
             buf = ctypes.create_unicode_buffer(512)
             largo = wt.DWORD(512)
-            if not k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(largo)):
+            if not _k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(largo)):
                 continue
-            c = _ContEx()
-            c.cb = ctypes.sizeof(_ContEx)
-            if gpmi(h, ctypes.byref(c), c.cb):
+            c = _ContadoresEx()
+            c.cb = ctypes.sizeof(_ContadoresEx)
+            if _psapi.GetProcessMemoryInfo(h, ctypes.byref(c), c.cb):
                 out.append((os.path.basename(buf.value), int(c.privada // 2**20)))
         finally:
-            k32.CloseHandle(h)
+            _k32.CloseHandle(h)
     return out
 
 
@@ -149,6 +148,15 @@ def comilones(n=3):
     return sorted(suma.items(), key=lambda x: -x[1])[:n]
 
 
+def _consejo():
+    """«cierra Roblox Studio (~15.0 GB), Chrome (~4.8 GB), …» con lo que de verdad está abierto."""
+    abiertos = comilones()
+    if not abiertos:
+        return "cierra Chrome, WhatsApp u otros programas abiertos"
+    return "cierra " + ", ".join(f"{n} (~{mb / 1024:.1f} GB)" if mb >= 1024 else f"{n} (~{mb} MB)"
+                                 for n, mb in abiertos)
+
+
 def aviso(necesita_mb, que):
     """Texto para el usuario si no alcanza la memoria, o None si alcanza."""
     libre = libre_mb()
@@ -159,24 +167,14 @@ def aviso(necesita_mb, que):
     libre = libre_mb() or 0
     if libre >= necesita_mb:
         return None
-    abiertos = comilones()
-    if abiertos:
-        cerrar = ", ".join(f"{n} (~{mb / 1024:.1f} GB)" if mb >= 1024 else f"{n} (~{mb} MB)" for n, mb in abiertos)
-        consejo = f"cierra {cerrar}"
-    else:
-        consejo = "cierra Chrome, WhatsApp u otros programas abiertos"
-    return (f"tu PC tiene solo {libre} MB de memoria libre y {que} necesita unos {necesita_mb} MB: {consejo} "
+    return (f"tu PC tiene solo {libre} MB de memoria libre y {que} necesita unos {necesita_mb} MB: {_consejo()} "
             f"y vuelve a pedírmelo (así no se queda trabado a la mitad)")
 
 
 def sin_memoria(que):
     """Aviso cuando YA falló por falta de memoria a mitad de un paso."""
     liberar()
-    abiertos = comilones()
-    consejo = ("cierra " + ", ".join(f"{n} (~{mb / 1024:.1f} GB)" if mb >= 1024 else f"{n} (~{mb} MB)"
-                                     for n, mb in abiertos)) if abiertos else \
-        "cierra Chrome, WhatsApp u otros programas abiertos"
-    return (f"tu PC se quedó sin memoria al {que} (quedan {libre_mb()} MB libres): {consejo} y vuelve a "
+    return (f"tu PC se quedó sin memoria al {que} (quedan {libre_mb()} MB libres): {_consejo()} y vuelve a "
             f"pedírmelo")
 
 

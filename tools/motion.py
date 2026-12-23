@@ -26,7 +26,7 @@ from pathlib import Path
 CARPETA_REMOTION = Path(__file__).resolve().parent.parent / "remotion"
 ICONOS_DIR = CARPETA_REMOTION / "public" / "iconos"
 LUCIDE = "https://unpkg.com/lucide-static@0.469.0/icons/{}.svg"
-VERSION = 3
+VERSION = 6
 
 # raíz de la palabra (sin tildes) -> icono de Lucide
 ICONOS = {
@@ -236,15 +236,19 @@ def _npx():
 
 
 def capa(escenas_, W, H, fps, carpeta_cache: Path, fuente="poppins_xb", colores=("#0b1a6b", "#1f3fd1"),
-         progreso=None):
+         progreso=None, paso=1):
     """Dibuja SOLO los cuadros con gráfico (escenas una detrás de otra) y arma un .ffconcat para toda la línea
-    de tiempo (los huecos son un PNG transparente). -> ruta del .ffconcat."""
-    from PIL import Image
+    de tiempo. -> ruta de capa.json: {patron, fps, tramos [{desde, n, t0, dur}]}.
+    paso=2 (preview): Remotion dibuja 1 de cada 2 cuadros con el mismo ritmo de animación y cada uno se repite;
+    lo lento es la captura de cada cuadro en Chrome, no el tamaño."""
+    paso = max(1, int(paso))
+    if fps % paso:
+        paso = 1
     from tools import remotion_letras as RL
-    clave = hashlib.md5(json.dumps([VERSION, escenas_, W, H, fps, fuente, colores], sort_keys=True,
+    clave = hashlib.md5(json.dumps([VERSION, escenas_, W, H, fps, fuente, colores, paso], sort_keys=True,
                                    ensure_ascii=False).encode()).hexdigest()[:12]
     carpeta = Path(carpeta_cache) / f"mg_{clave}"
-    lista = carpeta / "lista.ffconcat"
+    lista = carpeta / "capa.json"
     if lista.is_file():
         return lista
     ok, motivo = RL.preparar(progreso)
@@ -264,7 +268,7 @@ def capa(escenas_, W, H, fps, carpeta_cache: Path, fuente="poppins_xb", colores=
         cursor += n
     props = {"width": W, "height": H, "fps": fps, "frames": max(1, cursor), "fuentes": fuentes,
              "fuente": fuentes[0]["nombre"] if fuentes else "sans-serif", "colores": list(colores),
-             "escenas": escenas_r}
+             "escenas": escenas_r, "paso": paso}
     trabajo = Path(tempfile.gettempdir()) / "luna_remotion"
     trabajo.mkdir(parents=True, exist_ok=True)
     f_props = trabajo / f"motion_{clave}.json"
@@ -273,25 +277,18 @@ def capa(escenas_, W, H, fps, carpeta_cache: Path, fuente="poppins_xb", colores=
     shutil.rmtree(salida, ignore_errors=True)
     if progreso:
         progreso("Animando los gráficos con Remotion…")
-    cmd = [_npx(), "remotion", "render", "src/index.ts", "Motion", str(salida), f"--props={f_props}", "--sequence",
+    cmd = [_npx(), "remotion", "render", RL.paquete(progreso), "Motion", str(salida), f"--props={f_props}", "--sequence",
            "--image-format=png", "--log=error", f"--concurrency={max(1, min(6, (os.cpu_count() or 2) - 1))}"]
     r = subprocess.run(cmd, cwd=CARPETA_REMOTION, capture_output=True, text=True, timeout=3600)
     pngs = sorted(salida.glob("*.png"))
     if r.returncode != 0 or not pngs:
         raise RuntimeError("Remotion falló: " + (r.stderr or r.stdout)[-300:])
-    for f in pngs:                       # todos RGBA: si el formato cambia a mitad, ffmpeg reinicia y corre los tiempos
-        im = Image.open(f)
-        if im.mode != "RGBA":
-            im.convert("RGBA").save(f, compress_level=1)
-    vacio = carpeta / "vacio.png"
-    Image.new("RGBA", (W, H), (0, 0, 0, 0)).save(vacio)
-    lineas, t = ["ffconcat version 1.0"], 0.0
-    for e in escenas_r:
-        if e["t0"] - t > 1e-3:
-            lineas += [f"file '{vacio.as_posix()}'", f"duration {e['t0'] - t:.4f}"]
-        for k in range(e["frames"]):
-            lineas += [f"file '{pngs[min(len(pngs) - 1, e['inicio'] + k)].as_posix()}'", f"duration {1.0 / fps:.5f}"]
-        t = e["t0"] + e["frames"] / fps
-    lineas += [f"file '{vacio.as_posix()}'", "duration 1.0", f"file '{vacio.as_posix()}'"]
-    lista.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+    # (todos salen RGBA por la esquina sin pintar de Motion.tsx: no hace falta abrirlos, el disco aquí es lento)
+    # un tramo por escena (secuencia de imágenes que ffmpeg abre una vez), y no un .ffconcat con un archivo por
+    # cuadro: con ~1.000 entradas el concat tardaba ~200 s más que el video entero
+    nombre = re.match(r"(.*?)(\d+)\.png$", pngs[0].name)
+    patron = (salida / f"{nombre.group(1)}%0{len(nombre.group(2))}d.png").as_posix()
+    tramos = [{"desde": e["inicio"] // paso, "n": max(1, -(-e["frames"] // paso)), "t0": e["t0"],
+               "dur": e["frames"] / fps} for e in escenas_r]
+    lista.write_text(json.dumps({"patron": patron, "fps": fps / paso, "tramos": tramos}), encoding="utf-8")
     return lista

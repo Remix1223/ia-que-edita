@@ -356,11 +356,16 @@ def construir(p: Proyecto, escala=1.0, fps=None):
     graficos = [dict(e, t0=e["en"], t1=e["en"] + e["dur"]) for e in p.pistas.get("graficos") or [] if e["en"] < total]
     if graficos:
         from tools import motion as MO
-        lista = MO.capa([{k: v for k, v in e.items() if k not in ("id", "en", "dur")} for e in graficos], W, H, fps, cache)
-        k = entrada(["-f", "concat", "-safe", "0", "-i", str(lista)])
-        g.append(f"[{k}:v]format=rgba,setpts=PTS-STARTPTS[mg]")
-        g.append(f"[{cv}][mg]overlay=x=0:y=0:eof_action=pass[mgo]")
-        cv = "mgo"
+        info = json.loads(Path(MO.capa([{k: v for k, v in e.items() if k not in ("id", "en", "dur")} for e in graficos],
+                                       W, H, fps, cache, paso=2 if escala < 1 else 1)).read_text(encoding="utf-8"))
+        # preview: la mitad de cuadros (Remotion es lo lento); el render final, todos. Una entrada por escena.
+        for i, tr in enumerate(info["tramos"]):
+            k = entrada(["-framerate", f"{info['fps']:g}", "-start_number", str(tr["desde"]), "-i", info["patron"]])
+            g.append(f"[{k}:v]trim=end_frame={tr['n']},format=rgba,fps={fps},"
+                     f"setpts=PTS-STARTPTS+{tr['t0']:.3f}/TB[mg{i}]")
+            g.append(f"[{cv}][mg{i}]overlay=x=0:y=0:eof_action=pass:"
+                     f"enable='between(t,{tr['t0']:.3f},{tr['t0'] + tr['dur']:.3f})'[mgo{i}]")
+            cv = f"mgo{i}"
 
     # --- stickers -----------------------------------------------------------------------------------------
     for j, s in enumerate(p.pistas["stickers"]):

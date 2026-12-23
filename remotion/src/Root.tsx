@@ -29,9 +29,11 @@ export const Root: React.FC = () => (
       height={1920}
       fps={30}
       durationInFrames={90}
-      calculateMetadata={({props}) => ({
-        width: props.width, height: props.height, fps: props.fps, durationInFrames: Math.max(1, props.frames),
-      })}
+      calculateMetadata={({props}) => {
+        const paso = Math.max(1, props.paso || 1);
+        return {width: props.width, height: props.height, fps: props.fps / paso,
+          durationInFrames: Math.max(1, Math.ceil(props.frames / paso))};
+      }}
     />
   </>
 );

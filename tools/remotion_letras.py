@@ -7,6 +7,7 @@ Luna dibuja la capa de letras con FONDO TRANSPARENTE y luego la pone sobre el vi
 Necesita Node.js (https://nodejs.org, versión LTS). La primera vez instala Remotion solo (~1-2 min, ~150 MB).
 Si no hay Node, el AMV sale igual con las letras de siempre.
 """
+import hashlib
 import json
 import os
 import random
@@ -145,6 +146,43 @@ def eventos_a_props(eventos, estilos, W, H, n_frames, fps=30, semilla=1, lineas=
             "escala": escala}
 
 
+def _huella():
+    """Huella de lo que entra en el paquete de Remotion: el código (src/) y los archivos de public/ (fuentes, iconos)."""
+    h = hashlib.md5()
+    for base in (CARPETA / "src", CARPETA / "public"):
+        for f in sorted(base.rglob("*")):
+            if f.is_file():
+                st = f.stat()
+                h.update(f"{f.relative_to(CARPETA).as_posix()}|{st.st_size}|{int(st.st_mtime)}".encode())
+    return h.hexdigest()[:12]
+
+
+def paquete(progreso=None):
+    """Remotion empaqueta todo el proyecto (webpack) en cada render: ~100 s en esta PC. Se empaqueta UNA vez y se
+    reutiliza mientras no cambien src/ ni public/. -> ruta del paquete, o «src/index.ts» si no se pudo."""
+    base = Path(tempfile.gettempdir()) / "luna_remotion"
+    huella = _huella()
+    destino = base / f"paquete_{huella}"
+    if (destino / "index.html").is_file():
+        return str(destino)
+    if progreso:
+        progreso("Preparando Remotion (solo la primera vez)…")
+    for viejo in base.glob("paquete_*"):              # los paquetes viejos son míos (caché temporal de Luna)
+        shutil.rmtree(viejo, ignore_errors=True)
+    tmp = base / f"paquete_{huella}_tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    try:
+        r = subprocess.run([_npx(), "remotion", "bundle", "src/index.ts", f"--out-dir={tmp}", "--log=error"],
+                           cwd=CARPETA, capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        return "src/index.ts"
+    if r.returncode != 0 or not (tmp / "index.html").is_file():
+        shutil.rmtree(tmp, ignore_errors=True)
+        return "src/index.ts"
+    tmp.rename(destino)
+    return str(destino)
+
+
 def carpeta_nueva():
     """Carpeta donde Remotion deja un PNG por cuadro (element-000.png, element-001.png…)."""
     return Path(tempfile.gettempdir()) / "luna_remotion" / f"letras_{os.getpid()}_{random.randint(0, 99999)}"
@@ -164,7 +202,7 @@ def capa(eventos, estilos, W, H, n_frames, fps=30, semilla=1, progreso=None, lin
     # PNG por cuadro (y no un video VP9): Remotion termina ~2.5 veces antes y Luna lee los cuadros sin decodificar
     salida = Path(carpeta) if carpeta else carpeta_nueva()
     shutil.rmtree(salida, ignore_errors=True)
-    cmd = [_npx(), "remotion", "render", "src/index.ts", "Letras", str(salida), f"--props={f_props}",
+    cmd = [_npx(), "remotion", "render", paquete(progreso), "Letras", str(salida), f"--props={f_props}",
            "--sequence", "--image-format=png", "--log=error",
            f"--concurrency={max(1, min(8, (os.cpu_count() or 2) - 1))}"]
     chrome = _chrome()

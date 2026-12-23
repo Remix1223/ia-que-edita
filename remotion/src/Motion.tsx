@@ -1,7 +1,7 @@
 // Motion graphics del estilo C (Motion YouTuber) de Luna. Las escenas van una detrás de otra: Luna pone
 // cada una en su segundo del video. «tarjeta», «numero» y «lista» tapan la pantalla con un fondo animado de
 // color; «junto» va con fondo transparente al lado de la persona.
-import React, {useEffect, useState} from 'react';
+import React, {createContext, useContext, useEffect, useState} from 'react';
 import {AbsoluteFill, continueRender, delayRender, interpolate, spring, staticFile, useCurrentFrame,
   useVideoConfig, Easing} from 'remotion';
 
@@ -17,6 +17,14 @@ export type MotionProps = {
   width: number; height: number; fps: number; frames: number;
   fuentes: {nombre: string; archivo: string}[]; fuente: string; colores: string[];
   escenas: Escena[];
+  paso?: number;   // preview: se dibuja 1 de cada «paso» cuadros (mismo ritmo de animación, menos cuadros)
+};
+
+// fps «lógico» de las animaciones: el de la línea de tiempo aunque la composición se dibuje a menos cuadros
+const Cfg = createContext({fps: 30});
+const useCfg = () => {
+  const v = useVideoConfig();
+  return {width: v.width, height: v.height, fps: useContext(Cfg).fps};
 };
 
 const clamp = {extrapolateLeft: 'clamp' as const, extrapolateRight: 'clamp' as const};
@@ -37,7 +45,7 @@ const azar = (i: number) => {
 };
 
 const Icono: React.FC<{svg?: string; tam: number; f: number; brillo?: boolean}> = ({svg, tam, f, brillo = true}) => {
-  const {fps} = useVideoConfig();
+  const {fps} = useCfg();
   if (!svg) return null;
   const s = spring({frame: f, fps, config: {damping: 11, stiffness: 160, mass: 0.7}});
   const flota = Math.sin(f / 14) * tam * 0.03;
@@ -51,7 +59,7 @@ const Icono: React.FC<{svg?: string; tam: number; f: number; brillo?: boolean}> 
 
 // fondo de color animado: degradado que gira despacio y manchas de luz que flotan
 const Fondo: React.FC<{f: number; colores: string[]}> = ({f, colores}) => {
-  const {width: W, height: H} = useVideoConfig();
+  const {width: W, height: H} = useCfg();
   const ang = 135 + f * 0.6;
   const manchas = [0, 1, 2, 3].map((i) => {
     const x = (0.2 + 0.6 * azar(i + 1)) * W + Math.sin(f / (30 + i * 7) + i) * W * 0.12;
@@ -70,7 +78,7 @@ const Fondo: React.FC<{f: number; colores: string[]}> = ({f, colores}) => {
 
 // entra con desenfoque de movimiento (zoom + blur) y sale barriendo hacia un lado
 const Transicion: React.FC<{f: number; n: number; children: React.ReactNode}> = ({f, n, children}) => {
-  const {width: W} = useVideoConfig();
+  const {width: W} = useCfg();
   const entra = interpolate(f, [0, 6], [0, 1], {...clamp, easing: Easing.out(Easing.cubic)});
   const sale = interpolate(f, [n - 6, n], [0, 1], {...clamp, easing: Easing.in(Easing.cubic)});
   return (
@@ -84,7 +92,7 @@ const Transicion: React.FC<{f: number; n: number; children: React.ReactNode}> = 
 
 // palabras que salen a la par de la voz; la clave más grande; al final se dispersan
 const Frase: React.FC<{e: Escena; f: number; fuente: string; tam: number; ancho: number}> = ({e, f, fuente, tam, ancho}) => {
-  const {fps} = useVideoConfig();
+  const {fps} = useCfg();
   const n = e.frames;
   const ps = e.palabras || [];
   const clave = (e.clave || '').toLowerCase();
@@ -115,7 +123,7 @@ const Frase: React.FC<{e: Escena; f: number; fuente: string; tam: number; ancho:
 };
 
 const Tarjeta: React.FC<{e: Escena; f: number; fuente: string; colores: string[]}> = ({e, f, fuente, colores}) => {
-  const {width: W, height: H} = useVideoConfig();
+  const {width: W, height: H} = useCfg();
   const tam = Math.min(W * 0.085, H * 0.05);
   return (
     <AbsoluteFill>
@@ -131,7 +139,7 @@ const Tarjeta: React.FC<{e: Escena; f: number; fuente: string; colores: string[]
 };
 
 const Numero: React.FC<{e: Escena; f: number; fuente: string; colores: string[]}> = ({e, f, fuente, colores}) => {
-  const {width: W, height: H, fps} = useVideoConfig();
+  const {width: W, height: H, fps} = useCfg();
   const s = spring({frame: f, fps, config: {damping: 10, stiffness: 120, mass: 0.9}});
   const titulo = (e.titulo || '').split(' ');
   return (
@@ -161,10 +169,10 @@ const Numero: React.FC<{e: Escena; f: number; fuente: string; colores: string[]}
 
 // mind map: una línea entra desde la izquierda y se abre en ramas hacia cada cosa
 const Lista: React.FC<{e: Escena; f: number; fuente: string; colores: string[]}> = ({e, f, fuente, colores}) => {
-  const {width: W, height: H, fps} = useVideoConfig();
+  const {width: W, height: H, fps} = useCfg();
   const items = e.items || [];
-  const ox = W * 0.08, oy = H * 0.5;
-  const bx = W * 0.34;
+  const ox = W * 0.06, oy = H * 0.5;
+  const bx = W * 0.24;
   const ys = items.map((_, i) => H * (0.5 + (i - (items.length - 1) / 2) * 0.12));
   const tronco = interpolate(f, [0, 8], [0, 1], clamp);
   return (
@@ -178,7 +186,7 @@ const Lista: React.FC<{e: Escena; f: number; fuente: string; colores: string[]}>
             const fi = Math.max(8, Math.round((it.t - e.t0) * fps) - 4);
             const d = interpolate(f, [fi, fi + 7], [0, 1], clamp);
             const largo = 1000;
-            const path = `M ${bx} ${oy} C ${bx + W * 0.1} ${oy}, ${bx + W * 0.04} ${ys[i]}, ${bx + W * 0.16} ${ys[i]}`;
+            const path = `M ${bx} ${oy} C ${bx + W * 0.08} ${oy}, ${bx + W * 0.03} ${ys[i]}, ${bx + W * 0.13} ${ys[i]}`;
             return <path key={i} d={path} fill="none" stroke="#fff" strokeWidth={W * 0.005} strokeLinecap="round"
               pathLength={largo} strokeDasharray={largo} strokeDashoffset={largo * (1 - d)}
               style={{filter: `drop-shadow(0 0 ${W * 0.008}px rgba(140,190,255,0.9))`}} />;
@@ -188,11 +196,11 @@ const Lista: React.FC<{e: Escena; f: number; fuente: string; colores: string[]}>
           const fi = Math.max(10, Math.round((it.t - e.t0) * fps));
           const g = f - fi;
           return (
-            <div key={i} style={{position: 'absolute', left: bx + W * 0.18, top: ys[i] - W * 0.055, height: W * 0.11,
+            <div key={i} style={{position: 'absolute', left: bx + W * 0.15, top: ys[i] - W * 0.055, height: W * 0.11, maxWidth: W * 0.58,
               display: 'flex', alignItems: 'center', gap: W * 0.03, opacity: interpolate(g, [0, 4], [0, 1], clamp),
               transform: `translateX(${interpolate(g, [0, 7], [W * 0.06, 0], {...clamp, easing: Easing.out(Easing.cubic)})}px)`,
               filter: `blur(${interpolate(g, [0, 5], [8, 0], clamp)}px)`}}>
-              <span style={{fontFamily: `'${fuente}', sans-serif`, fontWeight: 800, fontSize: Math.min(W * 0.07, (W * 0.4) / Math.max(4, it.texto.length) * 1.7),
+              <span style={{fontFamily: `'${fuente}', sans-serif`, fontWeight: 800, fontSize: Math.min(W * 0.07, (W * 0.4) / Math.max(4, it.texto.length) * 1.6), whiteSpace: 'nowrap',
                 color: '#fff', textShadow: `0 ${W * 0.005}px ${W * 0.012}px rgba(0,0,0,0.5)`}}>{it.texto}</span>
               <Icono svg={it.svg} tam={W * 0.09} f={g} />
             </div>
@@ -205,7 +213,7 @@ const Lista: React.FC<{e: Escena; f: number; fuente: string; colores: string[]}>
 
 // la palabra clave junto a la persona (sin fondo: se la sigue viendo)
 const Junto: React.FC<{e: Escena; f: number; fuente: string}> = ({e, f, fuente}) => {
-  const {width: W, height: H, fps} = useVideoConfig();
+  const {width: W, height: H, fps} = useCfg();
   const n = e.frames;
   const izq = e.lado !== 'der';
   const s = spring({frame: f, fps, config: {damping: 13, stiffness: 170}});
@@ -229,13 +237,23 @@ const Junto: React.FC<{e: Escena; f: number; fuente: string}> = ({e, f, fuente})
 
 export const Motion: React.FC<MotionProps> = (props) => {
   useFuentes(props.fuentes);
-  const frame = useCurrentFrame();
+  const paso = Math.max(1, props.paso || 1);
+  const frame = useCurrentFrame() * paso;
   const e = props.escenas.find((x) => frame >= x.inicio && frame < x.inicio + x.frames);
   if (!e) return <AbsoluteFill />;
   const f = frame - e.inicio;
   const fuente = props.fuente;
-  if (e.tipo === 'numero') return <Numero e={e} f={f} fuente={fuente} colores={props.colores} />;
-  if (e.tipo === 'lista') return <Lista e={e} f={f} fuente={fuente} colores={props.colores} />;
-  if (e.tipo === 'junto') return <Junto e={e} f={f} fuente={fuente} />;
-  return <Tarjeta e={e} f={f} fuente={fuente} colores={props.colores} />;
+  const c = props.colores;
+  // la esquina de 1 px sin pintar hace que TODOS los PNG salgan con transparencia (RGBA): si unos salen RGB y
+  // otros RGBA, ffmpeg reinicia la capa a mitad y corre los tiempos. No se ve: debajo está el video.
+  return (
+    <AbsoluteFill style={{clipPath: 'polygon(1.5px 0, 100% 0, 100% 100%, 0 100%, 0 1.5px)'}}>
+      <Cfg.Provider value={{fps: props.fps}}>
+        {e.tipo === 'numero' ? <Numero e={e} f={f} fuente={fuente} colores={c} />
+          : e.tipo === 'lista' ? <Lista e={e} f={f} fuente={fuente} colores={c} />
+          : e.tipo === 'junto' ? <Junto e={e} f={f} fuente={fuente} />
+          : <Tarjeta e={e} f={f} fuente={fuente} colores={c} />}
+      </Cfg.Provider>
+    </AbsoluteFill>
+  );
 };

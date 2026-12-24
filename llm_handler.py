@@ -571,7 +571,11 @@ class LLMHandler:
             self.agente.on_estado = self._estado
         self._prog = set()
         r = self.agente.responder(texto, archivos)
-        out = self._r(r["texto"], r["opciones"], r["video"], voz=r.get("voz") or None)
+        # los botones de la editora van directo a ella (si no, «otra canción» lo tomaba el reproductor de música)
+        opciones = [dict(o, accion=o.get("accion") or "directo") for o in r["opciones"]]
+        out = self._r(r["texto"], opciones, r["video"], voz=r.get("voz") or None)
+        out["momentos"] = r.get("momentos") or []
+        out["video_b"] = r.get("video_b")
         out["fallos"] = r["fallos"]
         out["peticiones"] = r.get("peticiones", [])
         return out

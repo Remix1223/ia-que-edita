@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 
 N = 25
+VERSION = 2                 # sube si cambia cómo se calcula la LUT (los .cube viejos no se reusan)
 CARPETA = Path(tempfile.gettempdir()) / "luna_luts"
 # contraste: fuerza de la S; sat: ganancia de saturación; sombras/luces: tinte RGB sumado; negro: negros levantados
 RECETAS = {
@@ -33,7 +34,7 @@ RECETAS = {
 }
 ESTILOS = tuple(RECETAS)
 TOLERANCIA = {"saturacion": 0.22, "calido": 14.0}       # cuánto se puede alejar el preview de la referencia
-SAT_MIN, SAT_MAX = 0.5, 1.6                              # nunca gris ni chillón, aunque la referencia lo sea
+SAT_MIN, SAT_MAX = 0.35, 1.6                              # nunca gris ni chillón, aunque la referencia lo sea
 
 
 def _aplicar(rgb, r, fuerza, calido=0.0, sat_mult=1.0):
@@ -52,7 +53,8 @@ def _aplicar(rgb, r, fuerza, calido=0.0, sat_mult=1.0):
     w_luz = np.clip((lum - 0.35) / 0.65, 0, 1)
     w_sombra = np.clip((0.55 - lum) / 0.55, 0, 1)
     x = x + k * (w_sombra * np.array(r["sombras"]) + w_luz * np.array(r["luces"]))
-    x = x + np.array([1.0, 0.0, -1.0]) * (float(calido) / 510.0)
+    # calidez PROPORCIONAL al brillo (un corrimiento fijo «tiñe» las sombras y les sube mucho la saturación)
+    x = x * (1 + np.array([1.0, 0.0, -1.0]) * (float(calido) / 255.0))
     return np.clip(x, 0, 1)
 
 
@@ -63,7 +65,7 @@ def crear(estilo, fuerza=1.0, calido=0.0, sat_mult=1.0) -> Path:
     fuerza = round(max(0.3, min(2.0, float(fuerza))), 2)
     calido = round(max(-60.0, min(60.0, float(calido or 0))), 1)
     sat_mult = round(max(SAT_MIN, min(SAT_MAX, float(sat_mult or 1))), 2)
-    clave = hashlib.md5(repr((sorted(r.items()), fuerza, calido, sat_mult, N)).encode()).hexdigest()[:8]
+    clave = hashlib.md5(repr((VERSION, sorted(r.items()), fuerza, calido, sat_mult, N)).encode()).hexdigest()[:8]
     ruta = CARPETA / f"{estilo}_{fuerza:.2f}_{clave}.cube"
     if ruta.is_file():
         return ruta
@@ -145,7 +147,7 @@ def corregir(sat_mult, calido, medido, objetivo):
     if abs(rel) > TOLERANCIA["saturacion"]:              # la saturación escala casi en proporción
         nuevo_s = round(max(SAT_MIN, min(SAT_MAX, sat_mult * objetivo["saturacion"] / max(1.0, medido["saturacion"]))), 2)
     if abs(medido["calido"] - objetivo["calido"]) > TOLERANCIA["calido"]:
-        nuevo_c = round(max(-60.0, min(60.0, calido + (objetivo["calido"] - medido["calido"]) * 0.8)), 1)
+        nuevo_c = round(max(-60.0, min(60.0, calido + (objetivo["calido"] - medido["calido"]) * 0.45)), 1)
     if abs(nuevo_s - sat_mult) < 0.04 and abs(nuevo_c - calido) < 3:
         return None
     return nuevo_s, nuevo_c

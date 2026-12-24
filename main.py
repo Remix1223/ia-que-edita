@@ -334,8 +334,55 @@ class FilaChips(QWidget):
         _aparecer(self)
 
 
+class TarjetaMomentos(QFrame):
+    """Los momentos que eligió Luna, en miniaturas numeradas: ✕ lo quita, ↻ lo cambia por otro."""
+    elegido = Signal(dict)
+
+    def __init__(self, momentos):
+        super().__init__()
+        self.setStyleSheet("QFrame{background:rgba(22,20,50,0.78);border:1px solid rgba(255,255,255,0.14);"
+                           "border-radius:18px;} QLabel{background:transparent;border:none;color:#EEEBFF;}")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        titulo = QLabel("Momentos elegidos · ✕ quitar · ↻ cambiar")
+        titulo.setFont(QFont(FUENTE, 10, QFont.DemiBold))
+        lay.addWidget(titulo)
+        rejilla = QWidget()
+        flujo = FlowLayout(rejilla)
+        for m in momentos:
+            celda = QWidget()
+            col = QVBoxLayout(celda)
+            col.setContentsMargins(2, 2, 2, 2)
+            col.setSpacing(2)
+            img = QLabel()
+            pm = QPixmap(m["png"])
+            if not pm.isNull():
+                img.setPixmap(pm.scaled(92, 70, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+            img.setFixedSize(92, 70)
+            img.setToolTip(f"Momento {m['n']} · en {m['t']:.1f} s del edit")
+            col.addWidget(img)
+            fila = QHBoxLayout()
+            num = QLabel(str(m["n"]))
+            num.setFont(QFont(FUENTE, 9, QFont.Bold))
+            fila.addWidget(num)
+            for txt, verbo, ayuda in (("✕", "Quita", "Quitar este momento"), ("↻", "Cambia", "Cambiarlo por otro")):
+                b = QPushButton(txt)
+                b.setToolTip(ayuda)
+                b.setCursor(Qt.PointingHandCursor)
+                b.setFixedSize(26, 22)
+                b.setStyleSheet(ESTILO_CHIP)
+                b.clicked.connect(lambda _=False, n=m["n"], v=verbo: self.elegido.emit(
+                    {"texto": f"{v} el momento {n}", "valor": f"{v} el momento {n}", "accion": "directo"}))
+                fila.addWidget(b)
+            col.addLayout(fila)
+            flujo.addWidget(celda)
+        lay.addWidget(rejilla)
+        self.setMaximumWidth(560)
+        _aparecer(self)
+
+
 class TarjetaVideo(QFrame):
-    def __init__(self, ruta):
+    def __init__(self, ruta, titulo=None):
         super().__init__()
         self.ruta = ruta
         self.setStyleSheet("QFrame{background:rgba(22,20,50,0.78);border:1px solid rgba(255,255,255,0.14);"
@@ -355,7 +402,7 @@ class TarjetaVideo(QFrame):
             miniatura.setStyleSheet("font-size:40px;")
         lay.addWidget(miniatura)
         col = QVBoxLayout()
-        nombre = QLabel(os.path.basename(ruta))
+        nombre = QLabel(titulo or os.path.basename(ruta))
         nombre.setFont(QFont(FUENTE, 11, QFont.Bold))
         nombre.setWordWrap(True)
         sub = QLabel("Video vertical 1080×1920 · listo para subir")
@@ -1101,6 +1148,11 @@ class Ventana(QWidget):
         if accion == "editar_linea":
             self._linea_de_tiempo()
             return
+        if accion == "directo":                          # botón de la editora: va a Luna, no al reproductor
+            if self.hilo and self.hilo.isRunning():
+                return
+            self.enviar(op["texto"], [], valor=op.get("valor") or None, sin_musica=True)
+            return
         if self.hilo and self.hilo.isRunning():
             return
         archivos = []
@@ -1190,13 +1242,13 @@ class Ventana(QWidget):
         hilo.fallo.connect(self._error_aux)
         hilo.start()
 
-    def enviar(self, texto, archivos, valor=None):
+    def enviar(self, texto, archivos, valor=None, sin_musica=False):
         """`texto` es lo que se ve en el chat; `valor` (botones) es lo que recibe Luna."""
         self._actividad()
         archivos = list(archivos) + self.adjuntos
         ocupada = bool(self.hilo and self.hilo.isRunning())
         # 1) Música: se maneja al instante, también mientras Luna edita un video
-        if not archivos:
+        if not archivos and not sin_musica:
             intent = self.handler.intencion_musica(valor or texto, en_flujo=False)
             if intent:
                 self._agregar(Burbuja(texto, True, self._ancho_burbuja()))
@@ -1258,7 +1310,13 @@ class Ventana(QWidget):
         self._actividad()
         self._agregar(Burbuja(r.get("texto", ""), False, self._ancho_burbuja()))
         if r.get("video"):
-            self._agregar(TarjetaVideo(r["video"]))
+            self._agregar(TarjetaVideo(r["video"], "Versión A" if r.get("video_b") else None))
+        if r.get("video_b"):
+            self._agregar(TarjetaVideo(r["video_b"], "Versión B"))
+        if r.get("momentos"):
+            tarjeta = TarjetaMomentos(r["momentos"])
+            tarjeta.elegido.connect(self._chip)
+            self._agregar(tarjeta)
         self._poner_chips(r.get("opciones") or [])
         self._aplicar_musica(r.get("musica"))
         if r.get("hablado"):                    # Luna ya la fue diciendo por frases mientras llegaba

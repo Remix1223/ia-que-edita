@@ -26,3 +26,7 @@ cuotas_ia.json
 # Canciones bajadas y efectos de sonido generados (se vuelven a bajar/generar)
 musica/
 sonidos/
+
+# Lo que aprende Luna de tus elecciones (personal, se queda en tu PC)
+luna_gustos.json
+luna_preferencias.json

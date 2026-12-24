@@ -1097,7 +1097,7 @@ class AgenteEditor:
         return {"silencios": hechos["silencio"], "muletillas": hechos["muletilla"],
                 "segundos": round(antes - p.duracion(), 1), "duracion_total": round(p.duracion(), 2)}
 
-    def h_cortes_amv(self):
+    def h_cortes_amv(self, ritmo=None):
         """Plantilla AMV (plantillas/amv.json, medida de tu AMV de Ippo): rehace la pista de video con planos cortos
         de los momentos más fuertes, cada corte en un beat o medio beat de TU canción y con las duraciones de plano
         de la referencia. Se queda el largo total (los textos del plan no se corren)."""
@@ -1115,7 +1115,12 @@ class AgenteEditor:
         ult_max = float(pl["reglas"]["final"]["ultimo_plano_max_seg"])
         total = p.duracion()
         lento = total * 0.85                    # la referencia se calma al final (planos largos del ganador)
-        ref_med = float(pl["medido"]["tomas"]["mediana"])
+        if ritmo is None:                       # lo que elegiste antes (muy rápido / muy lento / A-B)
+            from tools import preferencias as PF
+            ritmo = PF.de("amv")["ritmo"]
+        ritmo = max(0.6, min(1.8, float(ritmo)))
+        self._ritmo_amv = ritmo
+        ref_med = float(pl["medido"]["tomas"]["mediana"]) * ritmo
 
         def armar(escala):
             bordes, i = [0.0], 0
@@ -1135,7 +1140,7 @@ class AgenteEditor:
         # comparar con la referencia ANTES de cortar: la rejilla de otra canción estira o acorta los planos (y a
         # saltos de medio beat), así que se prueban escalas del patrón y se queda la que más se parece a tu AMV
         # en plano mediano y en cortes por segundo
-        ref_cps = float(pl["medido"]["cortes"]["por_segundo"])
+        ref_cps = float(pl["medido"]["cortes"]["por_segundo"]) / ritmo
         mejor = None
         for k in range(51):
             esc = 0.5 + k * 0.02
@@ -1196,9 +1201,7 @@ class AgenteEditor:
         from tools import motor_render as MR
         from tools import seleccion as SEL
         cands = sorted(cands, key=lambda x: -x[0])[:min(SEL.MAX_HOJA, max(n + 12, int(n * 1.4)))]
-        cache = getattr(self, "_vistos", None)
-        if cache is None:
-            cache = self._vistos = {}
+        cache = self._cache_vistos()
         faltan = [c for c in cands if (c[1], round(c[2], 1)) not in cache]
         if faltan:
             liviana = {}
@@ -1218,6 +1221,7 @@ class AgenteEditor:
                 c = faltan[it["k"]]
                 cache[(c[1], round(c[2], 1))] = it
             self._seleccion = SEL.resumen(r)
+            self._guardar_vistos()
         out = []
         for c in cands:
             it = cache.get((c[1], round(c[2], 1)))
@@ -1230,9 +1234,27 @@ class AgenteEditor:
             return sorted(cands, key=lambda x: -x[0])
         return sorted(out, key=lambda x: -x[0])
 
+    def _cache_vistos(self):
+        """Lo que se vio (Gemini + PC) de cada momento: en memoria y guardado en el proyecto, para que los botones
+        sigan funcionando si cierras la app (sin volver a pedirle a Gemini)."""
+        cache = getattr(self, "_vistos", None)
+        if cache is None:
+            cache = self._vistos = {}
+        if not cache and self.proyecto is not None:
+            for ruta, t, it in self.proyecto.d.get("vistos") or []:
+                cache[(ruta, t)] = it
+        return cache
+
+    def _guardar_vistos(self):
+        if self.proyecto is not None:
+            self.proyecto.d["vistos"] = [[r, t, {k: v for k, v in it.items() if k in ("nota", "malo", "estetica",
+                                                                                         "accion")}]
+                                         for (r, t), it in self._vistos.items()]
+            self.proyecto.guardar()
+
     def _visto(self, ruta, t, tol=0.6):
         """Lo que se vio de ese momento (nota, malo) o None si no se miró."""
-        cache = getattr(self, "_vistos", None) or {}
+        cache = self._cache_vistos()
         mejor = None
         for (r, tt), it in cache.items():
             if r == ruta and abs(tt - t) <= tol and (mejor is None or abs(tt - t) < abs(mejor[0] - t)):
@@ -1457,6 +1479,329 @@ class AgenteEditor:
         self._hechos.append(("curva_energia", {}, {"ok": True, "antes": antes, "despues": despues,
                                                     "arreglos": arreglos}))
 
+    # ================================================================== EDITAR CONMIGO (0 peticiones)
+    TEXTOS_ESTILO = [
+        ("impacto", {"fuente": "anton", "animacion": "pop", "estilo": "normal"}),
+        ("neón", {"fuente": "tiltneon", "animacion": "neon", "estilo": "neon"}),
+        ("elegante", {"fuente": "playfair", "animacion": "fundido", "estilo": "normal"}),
+        ("glitch", {"fuente": "blackops", "animacion": "glitch_fuentes", "estilo": "normal"}),
+        ("cómic", {"fuente": "luckiest", "animacion": "pop", "estilo": "normal"}),
+    ]
+    COLORES_LOOK = {"mas vivos": ("sat", 1.25), "mas apagados": ("sat", 0.78), "mas calidos": ("calido", 15.0),
+                    "mas frios": ("calido", -15.0)}
+    BOTONES_PREVIEW = [("⚡ Muy rápido", "Muy rápido"), ("🐢 Muy lento", "Muy lento"),
+                       ("😴 Momentos aburridos", "Momentos aburridos"), ("🔤 Texto feo", "Texto feo"),
+                       ("🎨 Colores", "Colores"), ("🎵 Otra música", "Cambia la canción del edit"),
+                       ("❤️ Me gusta", "Me gusta, haz el render final")]
+
+    def _estilo_proyecto(self):
+        """El estilo del proyecto actual (amv, cinematico, viaje, vlog, motion...) o None."""
+        p = self.proyecto
+        if p is None:
+            return None
+        if p.d.get("estilo_luna"):
+            return p.d["estilo_luna"]
+        return getattr(self, "_estilo_turno", None)
+
+    def _planos(self):
+        """Los planos que se le enseñan al usuario (sin los cortes de la ráfaga ni la 2.ª mitad de una rampa)."""
+        out = []
+        for c, s0, e0 in self._p().posiciones():
+            if c.get("grupo") in ("rafaga", "rampa_b"):
+                continue
+            out.append((c, s0, e0))
+        return out
+
+    def _momentos(self, maximo=40):
+        """Miniatura numerada de cada plano elegido -> [{"n", "png", "t", "id"}] (para quitar o cambiar)."""
+        from concurrent.futures import ThreadPoolExecutor
+        from tools import seleccion as SEL
+        p = self._p()
+        carpeta = p.carpeta / "momentos"
+        carpeta.mkdir(exist_ok=True)
+        planos = self._planos()[:maximo]
+
+        def una(x):
+            k, (c, s0, _e0) = x
+            med = p.d["medios"].get(c["medio"]) or {}
+            if not str(med.get("ruta", "")).lower().endswith(EXT_VIDEO):
+                return None
+            t = float(c.get("momento", (c["desde"] + c["hasta"]) / 2))
+            clave = hashlib.md5(f"{med['ruta']}|{t:.2f}".encode()).hexdigest()[:10]
+            png = carpeta / f"{clave}.jpg"
+            if not png.is_file():
+                im = SEL._miniatura(med["ruta"], t)
+                if im is None:
+                    return None
+                im.save(png, quality=85)
+            return {"n": k + 1, "png": str(png), "t": round(s0, 2), "id": c["id"]}
+        with ThreadPoolExecutor(4) as ex:
+            out = [m for m in ex.map(una, enumerate(planos)) if m]
+        p.d["momentos"] = [{"n": m["n"], "id": m["id"]} for m in out]
+        p.guardar()
+        return out
+
+    def _clip_de_momento(self, n):
+        for m in self._p().d.get("momentos") or []:
+            if m["n"] == n:
+                try:
+                    return self._p().buscar(m["id"])[2]
+                except ErrorEdicion:
+                    return None
+        return None
+
+    def _otro_momento(self, c, evitar=()):
+        """Un momento bueno que NO esté ya en el edit, para el mismo largo de plano. -> (ruta, t) o None."""
+        from tools import golpes
+        p = self._p()
+        usados = [(p.d["medios"][x["medio"]]["ruta"], x.get("momento", x["desde"])) for x in p.pistas["video"]]
+        malos = set(p.d.get("momentos_quitados") or [])
+
+        def libre(ruta, t):
+            return all(not (r == ruta and abs(u - t) < 1.2) for r, u in usados + list(evitar)) and \
+                f"{ruta}|{round(t, 1)}" not in malos
+        vistos = sorted(((it["nota"], r, t) for (r, t), it in self._cache_vistos().items()
+                         if not it["malo"]), reverse=True)
+        for _nota, r, t in vistos:
+            if libre(r, t):
+                return r, t
+        for med in p.d["medios"].values():
+            if med["ruta"].lower().endswith(EXT_VIDEO):
+                for x in golpes.momentos(med["ruta"], n=60, min_sep=0.9, min_mov=0.3):
+                    if libre(med["ruta"], x["t"]):
+                        return med["ruta"], x["t"]
+        return None
+
+    def _reemplazar_plano(self, c, ruta, t):
+        """Otro momento en el MISMO plano (mismo largo: los cortes siguen en el beat)."""
+        p = self._p()
+        largo = p.largo_clip(c)
+        mid = p.registrar_medio(ruta)
+        dur_m = float(p.d["medios"][mid].get("dur") or 1e9)
+        d0 = max(0.0, min(t - min(0.25, largo * 0.3), dur_m - largo - 0.05))
+
+        def f():
+            c.update(medio=mid, desde=round(d0, 3), hasta=round(d0 + largo, 3), velocidad=1.0, momento=round(t, 3))
+            if c.get("grupo") == "rampa_a":
+                c.pop("grupo")
+            return c["id"]
+        p._cambiar("cambiar un momento", f)
+
+    def _accion_momento(self, n, quitar):
+        p = self._p()
+        c = self._clip_de_momento(n)
+        if c is None:
+            return f"No encuentro el momento {n} (mira los números de las miniaturas)."
+        med_ruta = p.d["medios"][c["medio"]]["ruta"]
+        t_viejo = c.get("momento", c["desde"])
+        if quitar:
+            p.d.setdefault("momentos_quitados", []).append(f"{med_ruta}|{round(t_viejo, 1)}")
+        al_beat = self._estilo_proyecto() == "amv" and p.pistas["musica"]
+        if quitar and not al_beat:
+            r = self.ejecutar("quitar_elemento", {"id": c["id"]})
+            if not r["ok"]:
+                return f"No pude quitar el momento {n}."
+        else:
+            # en el AMV quitar = poner otro bueno en su lugar (si se borrara, todos los cortes dejarían el beat)
+            otro = self._otro_momento(c, evitar=[(med_ruta, t_viejo)])
+            if otro is None:
+                return "No me quedan momentos buenos sin usar en tu video para cambiarlo."
+            self._reemplazar_plano(c, *otro)
+            # si era la 1.ª mitad de una rampa, la 2.ª mitad se va con ella
+            sig = next((x for x in p.pistas["video"] if x.get("grupo") == "rampa_b" and x.get("id") != c["id"]
+                        and p.pistas["video"].index(x) == p.pistas["video"].index(c) + 1), None)
+            if sig is not None:
+                self._reemplazar_plano(sig, otro[0], otro[1] + p.largo_clip(c))
+                sig.pop("grupo", None)
+        r = self.ejecutar("preview", {})
+        hecho = "Lo quité" if quitar and not al_beat else "Puse otro momento en su lugar"
+        return f"{hecho} (momento {n})." + ("" if r["ok"] else " Pero el preview no salió.")
+
+    def _rehacer_amv(self, ritmo):
+        """Rehace los cortes del AMV con otro ritmo y todo lo que depende de ellos (ráfaga, clímax, rampas, golpes,
+        transiciones, energía). Los textos, la letra y el color se quedan. 0 peticiones."""
+        p = self._p()
+        lut = next((dict(e) for e in p.pistas["efectos"] if e["tipo"].startswith("lut_")), None)
+        r = self.ejecutar("cortes_amv", {"ritmo": ritmo})
+        if not r["ok"]:
+            return False
+        p.pistas["efectos"][:] = [e for e in p.pistas["efectos"]          # el flash de la ráfaga anterior
+                                  if not (e["tipo"] == "destello" and e["dur"] <= 0.15)]
+        self.ejecutar("rafaga", {})
+        self._rampas()
+        self.ejecutar("golpes_al_ritmo", {"zoom": True, "sacudida": True, "beats": "compas"})
+        self._regla_energia()
+        if lut and not any(e["tipo"] == lut["tipo"] for e in p.pistas["efectos"]):
+            p.pistas["efectos"].append(lut)
+            p.guardar()
+        return True
+
+    def _ritmo(self, mas_lento):
+        """«Muy rápido» -> planos más largos; «muy lento» -> más cortos. Se guarda para la próxima vez."""
+        from tools import preferencias as PF
+        estilo = self._estilo_proyecto() or "general"
+        factor = 1.25 if mas_lento else 0.8
+        nuevo = PF.ajustar(estilo, "ritmo", factor)
+        p = self._p()
+        if estilo == "amv" and p.pistas["musica"]:
+            ok = self._rehacer_amv(nuevo)
+            if ok:
+                self.ejecutar("preview", {})
+            que = "más calmado (planos más largos)" if mas_lento else "más rápido (planos más cortos)"
+            return (f"Lo hice {que}; los cortes siguen en el beat. Lo recuerdo para tus próximos AMV."
+                    if ok else "No pude rehacer los cortes.")
+        pedido = ("el ritmo está muy rápido: haz los planos más largos y con menos cortes" if mas_lento else
+                  "el ritmo está muy lento: haz los planos más cortos, con más cortes y más energía")
+        respuesta, _r = self._corregir(pedido)
+        return respuesta or "Cambié el ritmo. Lo recuerdo para la próxima vez."
+
+    def _aburridos(self, fraccion=0.25):
+        """Los planos con peor nota (al verlos) se cambian por los mejores momentos que no se usaron."""
+        p = self._p()
+        estilo = self._estilo_proyecto()
+        if not (estilo == "amv" and p.pistas["musica"]):
+            respuesta, _r = self._corregir("hay momentos aburridos: cambia los planos más quietos y flojos por "
+                                           "momentos con más acción del video")
+            return respuesta or "Cambié los momentos más flojos."
+        planos = [c for c, _s, _e in self._planos() if not c.get("grupo_climax") and c.get("grupo") != "final"]
+
+        def nota(c):
+            v = self._visto(p.d["medios"][c["medio"]]["ruta"], c.get("momento", c["desde"]))
+            return (v or {}).get("nota", 0.5)
+        flojos = sorted(planos, key=nota)[:max(1, int(len(planos) * fraccion))]
+        cambiados = 0
+        for c in flojos:
+            otro = self._otro_momento(c)
+            if otro is None:
+                break
+            ruta_v = p.d["medios"][c["medio"]]["ruta"]
+            p.d.setdefault("momentos_quitados", []).append(f"{ruta_v}|{round(c.get('momento', c['desde']), 1)}")
+            self._reemplazar_plano(c, *otro)
+            cambiados += 1
+        if not cambiados:
+            return "No me quedan momentos mejores sin usar en tu video."
+        self.ejecutar("preview", {})
+        return f"Cambié los {cambiados} planos más flojos por los mejores momentos que no había usado."
+
+    def _texto_feo(self):
+        from tools import preferencias as PF
+        p = self._p()
+        textos = [t for t in p.pistas["texto"] if t.get("grupo") in (None, "final")]
+        if not textos:
+            return "Este edit no tiene textos propios (la letra o los subtítulos se cambian aparte: dímelo)."
+        estilo = self._estilo_proyecto() or "general"
+        nombres = [n for n, _x in self.TEXTOS_ESTILO]
+        actual = PF.de(estilo)["texto"]
+        k = (nombres.index(actual) + 1) % len(nombres) if actual in nombres else 0
+        nombre, campos = self.TEXTOS_ESTILO[k]
+
+        def f():
+            for t in textos:
+                t.update(campos)
+            return len(textos)
+        p._cambiar(f"texto estilo {nombre}", f)
+        PF.poner(estilo, "texto", nombre)
+        self.ejecutar("preview", {})
+        return (f"Puse los textos en estilo «{nombre}». Si tampoco te gusta, vuelve a tocar «Texto feo» y pruebo "
+                f"otro; el que dejes es el que usaré la próxima vez.")
+
+    def _colores(self, look=None):
+        from tools import preferencias as PF
+        if look is None:
+            self._opciones = [{"texto": t, "valor": f"Colores {v}", "accion": None} for t, v in
+                              (("🌈 Más vivos", "más vivos"), ("🌫️ Más apagados", "más apagados"),
+                               ("☀️ Más cálidos", "más cálidos"), ("❄️ Más fríos", "más fríos"))]
+            return "¿Cómo los quieres?"
+        p = self._p()
+        estilo = self._estilo_proyecto() or "general"
+        ef = next((e for e in p.pistas["efectos"] if e["tipo"].startswith("lut_")), None)
+        if ef is None:                       # videos sin LUT de estilo: la del vlog (suave), solo para corregir
+            eid = p.agregar_efecto("lut_vlog", 0.0, round(p.duracion(), 3))
+            ef = p.buscar(eid)[2]
+        clave, x = self.COLORES_LOOK[look]
+        if clave == "sat":
+            ef["sat"] = round(max(0.5, min(1.6, float(ef.get("sat", 1.0)) * x)), 2)
+            PF.ajustar(estilo, "sat", factor=x)
+        else:
+            ef["calido"] = round(max(-60, min(60, float(ef.get("calido", 0.0)) + x)), 1)
+            PF.ajustar(estilo, "calido", suma=x)
+        p.guardar()
+        self.ejecutar("preview", {})
+        return f"Listo: colores {look.replace('mas', 'más').replace('calidos', 'cálidos').replace('frios', 'fríos')}. Lo recuerdo para la próxima vez."
+
+    def _otra_musica(self):
+        from tools import musica_youtube as MY
+        mapa = next(iter(self.mapas.values()), {}) if self.mapas else {}
+        consulta, por_que = MY.recomendar(mapa)
+        r = self.ejecutar("buscar_musica", {"consulta": consulta})
+        if r["ok"] and r.get("opciones"):
+            self._opciones = [{"texto": f"🎵 {_corto(o['titulo'], 38)} · {_corto(o['canal'], 20)}",
+                               "valor": f"Usa {o['url']}", "accion": None} for o in r["opciones"][:3]]
+        return ("¿Qué canción pongo? Dime el nombre o pega el link de YouTube"
+                + (f"; para este video {por_que}, te dejo estas:" if r["ok"] and r.get("opciones") else "."))
+
+    def _version_b(self):
+        """2.ª versión corta para elegir (A/B): la B va en la dirección que más eliges (o la contraria a la A si
+        nunca elegiste). Se arma en una copia del proyecto; 0 peticiones."""
+        import shutil
+        from tools import preferencias as PF
+        from tools.proyecto import Proyecto
+        a = self._p()
+        if self._estilo_proyecto() != "amv" or not a.pistas["musica"] or a.duracion() > 40:
+            return None
+        pref = PF.de("amv")
+        rapida = pref["ab"].get("rapida", 0) >= pref["ab"].get("calmada", 0)
+        ritmo_b = round(pref["ritmo"] * (0.78 if rapida else 1.3), 3)
+        carpeta_b = a.carpeta.with_name(a.carpeta.name + "_B")
+        shutil.rmtree(carpeta_b, ignore_errors=True)
+        shutil.copytree(a.carpeta, carpeta_b, ignore=shutil.ignore_patterns("*.mp4", "momentos"))
+        b = Proyecto.cargar(carpeta_b)
+        self.proyecto, guardado_turno = b, self._video_turno
+        n_hechos, n_turno = len(self._hechos), len(self._turno)     # lo de la B no va en el resumen de la A
+        try:
+            self._estado("Luna está armando la versión B…")
+            if not self._rehacer_amv(ritmo_b):
+                return None
+            r = self.ejecutar("preview", {})
+            ruta_b = self._video_turno if r["ok"] else None
+        finally:
+            self.proyecto, self._video_turno = a, guardado_turno
+            fallos_b = [(n, ok, e) for n, ok, e in self._turno[n_turno:] if not ok]
+            del self._hechos[n_hechos:], self._turno[n_turno:]
+            for n, _ok, e in fallos_b:
+                self.notas.append(f"en la versión B no salió «{n.replace('_', ' ')}»: {e}")
+        if not ruta_b:
+            return None
+        self._ab = {"b": str(carpeta_b), "video_b": ruta_b, "tipo_b": "rapida" if rapida else "calmada",
+                    "ritmo_b": ritmo_b}
+        a.d["ab"] = self._ab
+        a.guardar()
+        return self._ab
+
+    def _elegir_ab(self, letra):
+        from tools import preferencias as PF
+        from tools.proyecto import Proyecto
+        ab = getattr(self, "_ab", None) or self._p().d.get("ab")
+        if not ab:
+            return "No tengo dos versiones para elegir ahora."
+        self._p().d.pop("ab", None)
+        self._p().guardar()
+        tipo_a = "calmada" if ab["tipo_b"] == "rapida" else "rapida"
+        if letra == "b":
+            self.proyecto = Proyecto.cargar(ab["b"])
+            self.proyecto.d["estilo_luna"] = "amv"
+            self.proyecto.guardar()
+            PF.poner("amv", "ritmo", ab["ritmo_b"])
+            PF.contar("amv", "ab", ab["tipo_b"])
+            self._video_turno = ab["video_b"]
+            elegida = "la B"
+        else:
+            PF.contar("amv", "ab", tipo_a)
+            self._video_turno = str(self._p().carpeta / "preview.mp4")
+            elegida = "la A"
+        self._ab = None
+        return f"Me quedo con {elegida}; seguimos con esa (y lo tengo en cuenta para la próxima)."
+
     def _color_estilo(self):
         """REGLA FIJA (edits): el color es la LUT del estilo + nitidez suave, en todo el video (una sola vez)."""
         p = self._p()
@@ -1467,7 +1812,13 @@ class AgenteEditor:
         p.pistas["efectos"][:] = [e for e in p.pistas["efectos"] if e["tipo"] in GOLPES or e["tipo"] not in FILTROS
                                   or e["tipo"] == tipo]
         if not any(e["tipo"] == tipo for e in p.pistas["efectos"]):
-            p.agregar_efecto(tipo, 0.0, round(p.duracion(), 3))
+            from tools import preferencias as PF
+            pref = PF.de(self._estilo_turno)
+            eid = p.agregar_efecto(tipo, 0.0, round(p.duracion(), 3))
+            ef = p.buscar(eid)[2]
+            if abs(pref["sat"] - 1) >= 0.05 or abs(pref["calido"]) >= 3:
+                ef["sat"], ef["calido"] = pref["sat"], pref["calido"]
+                p.guardar()
         else:
             p.guardar()
 
@@ -1485,19 +1836,28 @@ class AgenteEditor:
         ruta = Path(self._video_turno) if self._video_turno else p.carpeta / "preview.mp4"
         if ef is None or not objetivo or not ruta.is_file():
             return
+        from tools import preferencias as PF
+        pref = PF.de(estilo)                  # lo que TÚ elegiste en «Colores» manda sobre la referencia
+        objetivo = dict(objetivo, saturacion=objetivo["saturacion"] * pref["sat"],
+                        calido=objetivo["calido"] + pref["calido"])
         antes = luts.medir(ruta)
         ok, motivos = luts.cumple(antes, objetivo)
         res = {"ok": True, "medido": antes, "referencia": objetivo, "cumple": ok, "corregido": False}
-        if not ok:
-            nuevo = luts.corregir(float(ef.get("sat", 1.0)), float(ef.get("calido", 0.0)), antes, objetivo)
-            if nuevo:
-                ef["sat"], ef["calido"] = nuevo
-                p.guardar()
-                if self.ejecutar("preview", {})["ok"]:
-                    ruta = Path(self._video_turno) if self._video_turno else p.carpeta / "preview.mp4"
-                    res["medido"] = luts.medir(ruta)
-                    res["cumple"] = luts.cumple(res["medido"], objetivo)[0]
-                res.update(corregido=True, antes=antes, motivos=motivos)
+        medido = antes
+        for _vuelta in range(2):                      # como mucho 2 correcciones (cada una rehace el preview)
+            if res["cumple"]:
+                break
+            nuevo = luts.corregir(float(ef.get("sat", 1.0)), float(ef.get("calido", 0.0)), medido, objetivo)
+            if not nuevo:
+                break
+            ef["sat"], ef["calido"] = nuevo
+            p.guardar()
+            if not self.ejecutar("preview", {})["ok"]:
+                break
+            ruta = Path(self._video_turno) if self._video_turno else p.carpeta / "preview.mp4"
+            medido = res["medido"] = luts.medir(ruta)
+            res["cumple"] = luts.cumple(medido, objetivo)[0]
+            res.update(corregido=True, antes=antes, motivos=motivos)
         self._hechos.append(("color_estilo", {"estilo": estilo}, res))
 
     RAMPA_LENTO, RAMPA_RAPIDO = 0.45, 1.7
@@ -1596,7 +1956,7 @@ class AgenteEditor:
             p.agregar_efecto(pl["reglas"]["color"], 0.0, round(p.duracion(), 3))
         # comparar con la referencia y corregir si se aleja mucho
         ref = pl["medido"]["secciones"]["intro"]["cortes_por_segundo"]
-        ref_med = pl["medido"]["tomas"]["mediana"]
+        ref_med = pl["medido"]["tomas"]["mediana"] * getattr(self, "_ritmo_amv", 1.0)    # (tu ritmo elegido)
         med = self._medir_edit()
         tol = pl["reglas"]["tolerancia"]
         corregido = False
@@ -1875,6 +2235,10 @@ class AgenteEditor:
                 self.adjuntos.append(a)
         x = _n(texto)
         respuesta, pregunta = "", ""
+        if not re.search(r"\bme quedo con\b", x):        # la versión B solo vale justo después de armarla
+            self._ab = None
+            if self.proyecto is not None and self.proyecto.d.pop("ab", None):
+                self.proyecto.guardar()
         try:
             # canción desde un link de YouTube: se baja SOLO el audio de ese video a musica/ y se usa
             from tools import musica_youtube as MY
@@ -2037,6 +2401,15 @@ class AgenteEditor:
 
     # ---- 0 peticiones: lo que el código entiende solo
     LOCAL = [
+        (r"\b(quita|quitale|saca|elimina|borra) (el )?momento \d+\b", "quitar_momento"),
+        (r"\bcambia (el )?momento \d+\b", "cambiar_momento"),
+        (r"\bme quedo con (la )?(version )?[ab]\b", "ab"),
+        (r"^\W*muy rapido\W*$", "mas_lento"),
+        (r"^\W*muy lento\W*$", "mas_rapido"),
+        (r"^\W*momentos aburridos\W*$", "aburridos"),
+        (r"^\W*texto feo\W*$", "texto_feo"),
+        (r"^\W*colores( mas (vivos|apagados|calidos|frios))?\W*$", "colores"),
+        (r"^\W*cambia la cancion del edit\W*$", "otra_musica"),
         (r"\b(render final|haz el render|renderiza|exporta|me gusta haz|calidad completa|version final)\b", "render"),
         (r"\b(deshaz|deshacer|deshace|vuelve como estaba|como estaba antes)\b", "deshacer"),
         (r"\b(revisa|revisalo|revisate)\b", "revisar"),
@@ -2050,7 +2423,32 @@ class AgenteEditor:
                 break
         else:
             return False
+        if accion in ("quitar_momento", "cambiar_momento"):
+            n = int(re.search(r"momento (\d+)", x).group(1))
+            self._respuesta_local = self._accion_momento(n, quitar=accion == "quitar_momento")
+            return True
+        if accion == "ab":
+            self._respuesta_local = self._elegir_ab(re.search(r"\b([ab])\W*$", x).group(1))
+            return True
+        if accion in ("mas_lento", "mas_rapido"):
+            self._respuesta_local = self._ritmo(mas_lento=accion == "mas_lento")
+            return True
+        if accion == "aburridos":
+            self._respuesta_local = self._aburridos()
+            return True
+        if accion == "texto_feo":
+            self._respuesta_local = self._texto_feo()
+            return True
+        if accion == "colores":
+            m = re.search(r"mas (vivos|apagados|calidos|frios)", x)
+            self._respuesta_local = self._colores(f"mas {m.group(1)}" if m else None)
+            return True
+        if accion == "otra_musica":
+            self._respuesta_local = self._otra_musica()
+            return True
         if accion == "render":
+            from tools import preferencias as PF
+            PF.contar(self._estilo_proyecto() or "general", "me_gusta")
             r = self.ejecutar("render_final", {})
             self._respuesta_local = (f"¡Listo! Lo renderizé en calidad completa ({r['tamano']}, {r['duracion']} s)."
                                      if r["ok"] else "No pude hacer el render final.")
@@ -2127,6 +2525,12 @@ class AgenteEditor:
                 if not re.search(r"subtitul", _n(pedido)):
                     plan.pop("subtitulos", None)
         self._aplicar_plan(plan, [v for v, _m in mapas])
+        if self.proyecto is not None and self._estilo_turno:
+            self.proyecto.d["estilo_luna"] = self._estilo_turno        # para los botones de después
+            self.proyecto.guardar()
+            from tools import preferencias as PF
+            if PF.resumen(self._estilo_turno):
+                self.notas.append("empecé desde lo que elegiste la otra vez: " + PF.resumen(self._estilo_turno))
         if self.proyecto is not None and self._estilo_turno == "vlog":
             self.ejecutar("plantilla_vlog", {})
         if self.proyecto is not None and self._estilo_turno == "motion":
@@ -2149,6 +2553,11 @@ class AgenteEditor:
             if self.ejecutar("preview", {})["ok"]:
                 self._medir_color()
                 self._revisar()
+                self._ab = None
+                try:
+                    self._version_b()
+                except (ErrorEdicion, MEM.PocaMemoria) as e:
+                    self.notas.append(f"no armé la versión B ({e})")
         pregunta = str(plan.get("pregunta") or "")
         if any(x.lower().endswith(EXT_AUDIO) for x in self.adjuntos) and re.search(r"canci|músic|music|beat|phonk",
                                                                                    pregunta.lower()):
@@ -2442,12 +2851,27 @@ class AgenteEditor:
                + f"\n🔋 Gratis hoy: {cuotas.resumen(CB.modelos())}")
         lineas.append(pie)
         opciones = list(self._opciones)
-        if self._video_turno and _es_preview(self._video_turno):
-            opciones = [{"texto": "✅ Me gusta, haz el render final", "valor": "Me gusta, haz el render final",
-                         "accion": None},
-                        {"texto": "↩️ Deshacer el último cambio", "valor": "Deshaz el último cambio", "accion": None}]
+        momentos, video_b = [], None
+        if self._video_turno and _es_preview(self._video_turno) and self.proyecto is not None:
+            ab = getattr(self, "_ab", None)
+            if ab:
+                video_b = ab["video_b"]
+                que = "más rápida" if ab["tipo_b"] == "rapida" else "más calmada"
+                lineas.insert(-1, f"Te armé 2 versiones: la A y la B ({que}). ¿Cuál te gusta más?")
+            fijas = [{"texto": t, "valor": v, "accion": None} for t, v in self.BOTONES_PREVIEW]
+            fijas.append({"texto": "↩️ Deshacer", "valor": "Deshaz el último cambio", "accion": None})
+            ab_ops = ([{"texto": "🅰️ Me quedo con la A", "valor": "Me quedo con la A", "accion": None},
+                       {"texto": "🅱️ Me quedo con la B", "valor": "Me quedo con la B", "accion": None}] if ab else [])
+            opciones = ab_ops + (opciones if opciones else []) + fijas
+            try:
+                momentos = self._momentos()
+                if momentos:
+                    lineas.insert(-1, "Estos son los momentos que elegí: toca uno para quitarlo o cambiarlo.")
+            except Exception as e:  # noqa: BLE001  (las miniaturas no pueden tumbar la respuesta)
+                _log(f"miniaturas: {e}")
         return {"texto": "\n\n".join(lineas), "voz": voz, "video": self._video_turno, "opciones": opciones,
-                "fallos": fallos, "peticiones": hechas, "cerebro": self.cerebro}
+                "fallos": fallos, "peticiones": hechas, "cerebro": self.cerebro, "momentos": momentos,
+                "video_b": video_b}
 
     def _fallos_sin_resolver(self):
         """TODOS los errores del turno (sin repetir): en un plan por lotes, que un efecto salga bien no borra que
@@ -2651,7 +3075,8 @@ def _describir(hechos, p=None):
             if r.get("corregido"):
                 txt += " — la ajusté porque " + " y ".join(r.get("motivos") or ["se alejaba"]) + " se alejaba"
             if not r.get("cumple"):
-                txt += " (todavía no llega del todo: tu video de origen tiene otro color)"
+                txt += (" (todavía se aleja un poco: no lo llevé más lejos para no dejarlo gris; los textos de "
+                        "color también cuentan)")
             out.append(txt + ".")
         elif nombre == "plantilla_cinematico":
             m, ref = r.get("medido") or {}, r.get("referencia") or {}

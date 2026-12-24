@@ -1,0 +1,85 @@
+"""
+LO QUE ELIGES, GUARDADO: punto de partida para el próximo edit (por estilo).
+
+    from tools import preferencias as PF
+    PF.ajustar("amv", "ritmo", 1.15)            # «muy rápido» -> planos ~15 % más largos la próxima vez
+    PF.poner("amv", "texto", "serif_fundido")    # el estilo de texto que elegiste
+    PF.de("amv")                                 # {"ritmo": 1.15, "sat": 1.0, "calido": 0.0, "texto": ..., ...}
+
+Archivo: luna_preferencias.json junto a main.py (en .gitignore: es tuyo, no se sube).
+- ritmo: multiplica el largo de los planos (1 = como tu referencia; >1 más lento, <1 más rápido).
+- sat / calido: corrimiento del color sobre la LUT del estilo (lo que elegiste en «🎨 Colores»).
+- texto: el estilo de texto que elegiste en «🔤 Texto feo».
+- ab: cuántas veces elegiste la versión más rápida o la más calmada.
+"""
+import json
+from pathlib import Path
+
+ARCHIVO = Path(__file__).resolve().parent.parent / "luna_preferencias.json"
+BASE = {"ritmo": 1.0, "sat": 1.0, "calido": 0.0, "texto": None, "ab": {"rapida": 0, "calmada": 0}, "me_gusta": 0}
+LIMITES = {"ritmo": (0.6, 1.8), "sat": (0.5, 1.6), "calido": (-40.0, 40.0)}
+
+
+def _leer():
+    try:
+        return json.loads(ARCHIVO.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _escribir(d):
+    tmp = ARCHIVO.with_suffix(".tmp")
+    tmp.write_text(json.dumps(d, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(ARCHIVO)
+
+
+def de(estilo):
+    """Las preferencias de ese estilo (con los valores de base para lo que nunca elegiste)."""
+    d = _leer().get(str(estilo)) or {}
+    out = json.loads(json.dumps(BASE))
+    out.update({k: v for k, v in d.items() if k in BASE})
+    return out
+
+
+def poner(estilo, clave, valor):
+    d = _leer()
+    e = d.setdefault(str(estilo), {})
+    if clave in LIMITES and valor is not None:
+        a, b = LIMITES[clave]
+        valor = round(max(a, min(b, float(valor))), 3)
+    e[clave] = valor
+    _escribir(d)
+    return valor
+
+
+def ajustar(estilo, clave, factor=None, suma=None):
+    """ritmo/sat: se multiplica; calido: se suma. -> valor nuevo."""
+    actual = de(estilo)[clave]
+    nuevo = actual * factor if factor is not None else actual + (suma or 0)
+    return poner(estilo, clave, nuevo)
+
+
+def contar(estilo, clave, sub=None):
+    d = _leer()
+    e = d.setdefault(str(estilo), {})
+    if sub is None:
+        e[clave] = int(e.get(clave, 0)) + 1
+    else:
+        e.setdefault(clave, {})
+        e[clave][sub] = int(e[clave].get(sub, 0)) + 1
+    _escribir(d)
+
+
+def resumen(estilo):
+    """Texto corto de lo que se aplicó como punto de partida, o "" si no hay nada elegido."""
+    p = de(estilo)
+    partes = []
+    if abs(p["ritmo"] - 1) >= 0.05:
+        partes.append("planos más largos" if p["ritmo"] > 1 else "planos más cortos")
+    if abs(p["sat"] - 1) >= 0.05:
+        partes.append("colores más vivos" if p["sat"] > 1 else "colores más apagados")
+    if abs(p["calido"]) >= 3:
+        partes.append("más cálido" if p["calido"] > 0 else "más frío")
+    if p["texto"]:
+        partes.append(f"texto «{p['texto']}»")
+    return ", ".join(partes)

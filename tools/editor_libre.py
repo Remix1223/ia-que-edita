@@ -423,11 +423,16 @@ FILTROS = {
     "anime": "eq=contrast=1.08:saturation=1.35,unsharp=5:5:0.6",
     "nitido": "unsharp=5:5:1.0",
     "desenfoque": "boxblur=6:1",
+    # color de cada estilo con LUT 3D (tools/luts.py): la cadena se arma al usarla (crea el .cube)
+    "lut_amv": "", "lut_cinematico": "", "lut_viaje": "", "lut_vlog": "",
 }
 
 
 def op_filtro(src, dst, nombre="cine", inicio=None, fin=None):
     vf = FILTROS.get(nombre)
+    if nombre.startswith("lut_") and nombre in FILTROS:
+        from tools import luts
+        vf = luts.filtro(nombre[4:])
     if not vf:
         raise RuntimeError(f"no conozco el filtro «{nombre}»")
     if inicio is not None or fin is not None:

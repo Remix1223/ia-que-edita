@@ -158,15 +158,20 @@ def _groq(modelo, sistema, usuario, max_tokens):
 
 
 # ----------------------------------------------------------------------------- rotación
-def pedir_json(sistema, usuario, max_tokens=2500, video=None, on_estado=None, registro=None):
-    """-> (dict, nombre_legible). video = ruta de un mp4 (solo lo pueden ver los modelos Gemini).
+def pedir_json(sistema, usuario, max_tokens=2500, video=None, on_estado=None, registro=None, imagen=None):
+    """-> (dict, nombre_legible). video = ruta de un mp4; imagen = bytes de un JPEG (p. ej. una hoja de
+    miniaturas). Video e imagen solo los pueden ver los modelos Gemini.
     registro = lista donde se anota cada petición hecha [(modelo, ok, motivo)]."""
     errores = []
     video_parte = None
-    candidatos = [m for m in modelos() if (m.startswith("gemini") or not video)]
+    if imagen:
+        import base64
+        video_parte = {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(imagen).decode()}}
+    ve = bool(video or imagen)
+    candidatos = [m for m in modelos() if (m.startswith("gemini") or not ve)]
     if not candidatos:
-        if video:
-            raise SinCuota("solo los modelos Gemini pueden ver video y ninguno está configurado "
+        if ve:
+            raise SinCuota("solo los modelos Gemini pueden ver imágenes o video y ninguno está configurado "
                            "(falta GEMINI_API_KEY o LUNA_MODELOS no incluye Gemini)")
         raise SinCuota("no hay ninguna clave de IA en el .env (GEMINI_API_KEY o GROQ_API_KEY)")
     for m in candidatos:

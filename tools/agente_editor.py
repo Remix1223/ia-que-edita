@@ -629,9 +629,15 @@ class AgenteEditor:
         for mid, med in p.d["medios"].items():
             if not med["ruta"].lower().endswith(EXT_VIDEO):
                 continue
-            usados = [(c["desde"] - 0.3, c["hasta"] + 0.3) for c, s0, e0 in p.posiciones()
-                      if c["medio"] == mid and e0 > a - 1.0 and s0 < a + dur + 1.0]
-            for x in golpes.momentos(med["ruta"], n=n * 2, min_sep=0.6, evitar=usados, min_mov=0.5):
+            # nada que ya se vea en el edit (antes solo se evitaba lo de alrededor del drop: se repetían planos)
+            usados = [(c["desde"] - 0.3, c["hasta"] + 0.3) for c, s0, e0 in p.posiciones() if c["medio"] == mid]
+            cl = getattr(self, "_climax_amv", None)
+            if cl and cl["ruta"] == med["ruta"]:
+                usados.append((cl["momento"] - 0.8, cl["momento"] + 0.8))      # el mejor va después, no en la ráfaga
+            for x in golpes.momentos(med["ruta"], n=n * 3, min_sep=0.6, evitar=usados, min_mov=0.5):
+                v = self._visto(med["ruta"], x["t"])
+                if v is not None and v["malo"]:
+                    continue                                    # Gemini lo vio borroso / con texto: fuera
                 candidatos.append((x["fuerza"], med["ruta"], x["t"]))
         if len(candidatos) < 2:
             raise ErrorEdicion("no encontré suficientes momentos fuertes en el video para la ráfaga")
@@ -649,7 +655,8 @@ class AgenteEditor:
         p.guardar()
         if flash:
             p.agregar_efecto("destello", round(a, 3), 0.12, 1.0)
-        out = {"en": round(a, 2), "dur": round(dur, 2), "cortes": len(ids), "cada": round(cada, 3),
+        climax = self._poner_climax(a + dur)
+        out = {"en": round(a, 2), "dur": round(dur, 2), "cortes": len(ids), "cada": round(cada, 3), "climax": climax,
                "momentos": [f"{Path(r).name} {_mmss(t)}" for _f, r, t in [primero] + resto]}
         if nota:
             out["aviso"] = nota
@@ -987,7 +994,7 @@ class AgenteEditor:
         hecho["al_beat"] = al_beat
         total = p.duracion()
         # 4) color cálido (como la referencia: atardeceres, R-B +17) desde que se abre a pantalla completa
-        eid = p.agregar_efecto("calido", en=round(d, 3), dur=round(total - d, 3))
+        eid = p.agregar_efecto("lut_viaje", en=round(d, 3), dur=round(total - d, 3))
         p.buscar(eid)[2]["grupo"] = "viaje"
         # 5) flash al abrirse y en 1 de cada 4 cortes
         cortes = [x for c, x, _y in p.posiciones()[2:]]
@@ -1152,30 +1159,123 @@ class AgenteEditor:
                 cands.append((x["fuerza"] * extra, med["ruta"], float(x["t"]), float(med["dur"])))
         if len(cands) < 3:
             raise ErrorEdicion("no encontré suficientes momentos fuertes en el video para los planos cortos")
-        cands.sort(key=lambda x: -x[0])
+        # REGLA FIJA: antes de usar un momento, se MIRA (Gemini puntúa una hoja de miniaturas en 1 petición)
+        cands = self._mirar_candidatos(cands, n)
         eleg = cands[:n]
-        while len(eleg) < n:                                  # pocos momentos: se repiten
+        while len(eleg) < n:                                  # pocos momentos buenos: se repiten
             eleg += cands[: n - len(eleg)]
+        mejor = max(eleg, key=lambda x: x[0])
         eleg.sort(key=lambda x: (x[1], x[2]))                 # en el orden de la pelea
+        # el mejor plano va en el clímax: lo pone la ráfaga, en el golpe justo DESPUÉS de ella (_poner_climax)
+        self._climax_amv = {"nota": round(mejor[0], 3), "ruta": mejor[1], "momento": mejor[2]}
         tramos = []
         for k, (x0, x1) in enumerate(zip(bordes, bordes[1:])):
             _f, ruta, t, dur_m = eleg[k]
             d = x1 - x0
             desde = max(0.0, min(t - min(0.25, d * 0.3), dur_m - d - 0.05))     # el golpe cae justo después del corte
-            tramos.append((ruta, round(desde, 3), round(desde + d, 3)))
+            tramos.append((ruta, round(desde, 3), round(desde + d, 3), t))
 
         def poner():
             nuevos = []
-            for ruta, x0, x1 in tramos:
+            for ruta, x0, x1, t in tramos:
                 nuevos.append({"id": _id_corto("c"), "medio": p.registrar_medio(ruta), "desde": x0, "hasta": x1,
-                               "velocidad": 1.0, "volumen": 0.3})
+                               "velocidad": 1.0, "volumen": 0.3, "momento": round(t, 3)})
             p.pistas["video"][:] = nuevos
         p._cambiar("cortes al beat (plantilla AMV)", poner)
         internos = bordes[1:-1]
         en_beat = sum(any(abs(b - g) <= 0.02 for g in rej) for b in internos)
         return {"planos": n, "bpm": round(bpm or 0, 1), "en_beat": round(en_beat / max(1, len(internos)), 2),
                 "mediana": round(mediana, 2), "escala": round(escala, 2),
+                "vistos": getattr(self, "_seleccion", None),
                 "cortes_por_segundo": round(len(internos) / max(0.1, total), 2)}
+
+    def _mirar_candidatos(self, cands, n):
+        """cands [(fuerza, ruta, t, dur)] -> los mismos con la nota de verlos, sin los que no sirven (negros,
+        borrosos, créditos, logos, texto, transiciones), de mejor a peor. 1 petición a Gemini por edit (se guarda:
+        si se rehacen los cortes, no se vuelve a pedir)."""
+        from tools import motor_render as MR
+        from tools import seleccion as SEL
+        cands = sorted(cands, key=lambda x: -x[0])[:min(SEL.MAX_HOJA, max(n + 12, int(n * 1.4)))]
+        cache = getattr(self, "_vistos", None)
+        if cache is None:
+            cache = self._vistos = {}
+        faltan = [c for c in cands if (c[1], round(c[2], 1)) not in cache]
+        if faltan:
+            liviana = {}
+            for med in self._p().d["medios"].values():
+                try:
+                    liviana[med["ruta"]] = MR._proxy(med)["ruta"]          # miniaturas de la copia 720p
+                except Exception:  # noqa: BLE001
+                    liviana[med["ruta"]] = med["ruta"]
+            self._estado("Luna está mirando los mejores momentos…")
+
+            def pedir(sistema, usuario, max_tokens, imagen=None):
+                return self._ia_imagen(sistema, usuario, max_tokens, imagen)
+            hoja = (self.proyecto.carpeta / "candidatos.jpg") if self.proyecto is not None else None
+            r = SEL.puntuar([{"ruta": liviana.get(c[1], c[1]), "t": c[2], "fuerza": c[0], "k": i}
+                             for i, c in enumerate(faltan)], pedir, "AMV de anime", guardar_hoja=hoja)
+            for it in r["items"]:
+                c = faltan[it["k"]]
+                cache[(c[1], round(c[2], 1))] = it
+            self._seleccion = SEL.resumen(r)
+        out = []
+        for c in cands:
+            it = cache.get((c[1], round(c[2], 1)))
+            if it is None or it["malo"]:
+                continue
+            out.append((it["nota"], c[1], c[2], c[3]))
+        if len(out) < max(3, n // 3):                 # casi todo malo: mejor algo que nada (y se avisa)
+            self.notas.append("casi todos los momentos fuertes del video salieron borrosos o con texto: usé los "
+                              "menos malos")
+            return sorted(cands, key=lambda x: -x[0])
+        return sorted(out, key=lambda x: -x[0])
+
+    def _visto(self, ruta, t, tol=0.6):
+        """Lo que se vio de ese momento (nota, malo) o None si no se miró."""
+        cache = getattr(self, "_vistos", None) or {}
+        mejor = None
+        for (r, tt), it in cache.items():
+            if r == ruta and abs(tt - t) <= tol and (mejor is None or abs(tt - t) < abs(mejor[0] - t)):
+                mejor = (tt, it)
+        return mejor[1] if mejor else None
+
+    def _poner_climax(self, t_fin_rafaga):
+        """REGLA FIJA: el plano más fuerte (el de mejor nota al verlo) es el golpe que cae justo después de la
+        ráfaga del drop. Si ya estaba en otro lado del edit, intercambian lugar (cada plano conserva su largo, y así
+        los cortes siguen en el beat). -> segundo del clímax o None."""
+        cl = getattr(self, "_climax_amv", None)
+        if not cl:
+            return None
+        p = self._p()
+        pos = [(c, s0, e0) for c, s0, e0 in p.posiciones()]
+        destino = next(((c, s0, e0) for c, s0, e0 in pos if c.get("grupo") != "rafaga"
+                        and abs(s0 - t_fin_rafaga) <= 0.06), None)
+        if destino is None:
+            return None
+        mid = p.registrar_medio(cl["ruta"])
+
+        def colocar(c, ruta_mid, momento):
+            largo = (c["hasta"] - c["desde"]) / (c.get("velocidad") or 1.0)
+            dur_m = float(p.d["medios"][ruta_mid].get("dur") or 1e9)
+            d0 = max(0.0, min(momento - min(0.25, largo * 0.3), dur_m - largo - 0.05))
+            c.update(medio=ruta_mid, desde=round(d0, 3), hasta=round(d0 + largo, 3), velocidad=1.0,
+                     momento=round(momento, 3))
+        c_dest = destino[0]
+        viejo = (c_dest["medio"], c_dest.get("momento", c_dest["desde"] + 0.25))
+        tenia = next((c for c, _s, _e in pos if c is not c_dest and c["medio"] == mid and c.get("grupo") != "rafaga"
+                      and abs(c.get("momento", -99) - cl["momento"]) < 0.3), None)
+        colocar(c_dest, mid, cl["momento"])
+        c_dest["grupo_climax"] = True
+        if tenia is not None:                       # intercambian: el otro plano se queda con el momento de antes
+            colocar(tenia, viejo[0], viejo[1])
+        p.guardar()
+        return round(destino[1], 2)
+
+    def _ia_imagen(self, sistema, usuario, max_tokens, imagen):
+        d, quien = CB.pedir_json(sistema, usuario, max_tokens, None, self._estado, self.peticiones, imagen=imagen)
+        self.cerebro = quien
+        _log(f"IA {quien} (imagen): {_json(d)[:600]}")
+        return d
 
     def _lenta_en_su_plano(self, t, factor=0.5):
         """AMV: cámara lenta DENTRO del plano que está en t, sin cambiar su largo en la línea de tiempo (si el video
@@ -1197,12 +1297,275 @@ class AgenteEditor:
                 return True
         return False
 
+    def _puntos_fuertes(self):
+        """Segundos de la línea de tiempo donde una transición TIENE SENTIDO: el drop / clímax de la canción, los
+        cambios de sección (frase de 8 compases donde la energía sube o baja fuerte) y los golpes del video."""
+        p = self._p()
+        puntos = []
+        beats, drops, _bpm = self._ritmo_linea()
+        puntos += [("drop", d) for d in drops]
+        if p.pistas["musica"] and beats:
+            from tools import modo_amv as AMV
+            m = p.pistas["musica"][0]
+            r = AMV.analizar_ritmo(m["ruta"])
+            off = m["en"] - m["desde"]
+            b, en = [float(x) for x in r["beats"]], [float(x) for x in r["energia"]]
+            c0 = int(r.get("compas0", 0))
+            for i in range(c0 + 32, len(b) - 16, 32):            # cada 8 compases
+                antes, despues = sum(en[i - 16:i]) / 16, sum(en[i:i + 16]) / 16
+                t = round(b[i] + off, 3)
+                if m["en"] <= t < m["en"] + m["dur"] and max(antes, despues) / max(1e-6, min(antes, despues)) >= 1.25:
+                    puntos.append(("sección", t))
+        # golpes FUERTES (la sacudida va solo en los más fuertes; el zoom punch está en casi todos)
+        puntos += [("golpe", e["en"]) for e in p.pistas["efectos"] if e["tipo"] in ("sacudida", "destello")]
+        return sorted(puntos, key=lambda x: x[1])
+
+    def _transiciones_con_sentido(self, tol=0.2):
+        """REGLA FIJA (edits): transición SOLO en un golpe, el drop o un cambio de sección. Las demás se vuelven
+        corte seco SIN mover nada (el clip siguiente empieza un poco después en su video: el largo total, la música
+        y los textos quedan donde estaban)."""
+        p = self._p()
+        pos = p.posiciones()
+        total = sum(1 for c, _s, _e in pos[:-1] if c.get("transicion"))
+        if not total:
+            return
+        puntos = self._puntos_fuertes()
+        quitadas, quedan = 0, []
+        for k, (c, _s0, e0) in enumerate(pos[:-1]):
+            tr = c.get("transicion")
+            if not tr:
+                continue
+            d = float(tr["dur"])
+            motivo = next((n for n, t in puntos if e0 - d - tol <= t <= e0 + tol), None)
+            if motivo:
+                quedan.append(motivo)
+                continue
+            sig = pos[k + 1][0]
+            v_sig, v_c = float(sig.get("velocidad") or 1.0), float(c.get("velocidad") or 1.0)
+            if (sig["hasta"] - sig["desde"]) / v_sig - d >= 0.3:
+                sig["desde"] = round(sig["desde"] + d * v_sig, 3)       # el siguiente empieza un poco después
+            elif (c["hasta"] - c["desde"]) / v_c - d >= 0.3:
+                c["hasta"] = round(c["hasta"] - d * v_c, 3)             # o este termina un poco antes
+            else:
+                quedan.append("planos muy cortos para quitarla")
+                continue
+            c.pop("transicion")
+            quitadas += 1
+        p.guardar()
+        self._hechos.append(("transiciones_con_sentido", {}, {"ok": True, "total": total, "quitadas": quitadas,
+                                                                "quedan": quedan}))
+
+    def _curva_energia(self, paso=0.5):
+        """Energía del edit en el tiempo (0-1): cortes por segundo + golpes visuales + energía de la música,
+        suavizada ~2 s. -> {"t": [...], "e": [...], "climax": seg, "objetivo": seg del momento más fuerte, ...}"""
+        import numpy as np
+        p = self._p()
+        total = p.duracion()
+        ts = np.arange(0, total, paso)
+        if len(ts) < 6:
+            return None
+        cortes = np.array([s0 for c, s0, _e in p.posiciones()[1:] if c.get("grupo") != "rampa_b"])
+        golpes = np.array([e["en"] for e in p.pistas["efectos"]
+                           if e["tipo"] in ("zoom_golpe", "sacudida", "destello", "glitch", "motion_blur")])
+        def dens(xs, ancho=1.0):
+            return np.array([((xs >= t - ancho) & (xs < t + ancho)).sum() / (2 * ancho) for t in ts]) if len(xs) \
+                else np.zeros(len(ts))
+        mus = np.zeros(len(ts))
+        if p.pistas["musica"]:
+            from tools import modo_amv as AMV
+            m = p.pistas["musica"][0]
+            r = AMV.analizar_ritmo(m["ruta"])
+            off = m["en"] - m["desde"]
+            bt = np.array([float(x) + off for x in r["beats"]])
+            en = np.array([float(x) for x in r["energia"]])
+            if len(bt) > 1:
+                mus = np.interp(ts, bt, en)
+                mus[(ts < m["en"]) | (ts > m["en"] + m["dur"])] = 0
+        # el fundido final apaga la imagen: ahí la energía baja
+        for e in p.pistas["efectos"]:
+            if e["tipo"] == "fundido_negro":
+                mus[ts >= e["en"]] *= 0.3
+
+        def norm(x):
+            return x / x.max() if x.max() > 0 else x
+        e = 0.4 * norm(dens(cortes)) + 0.25 * norm(dens(golpes)) + 0.35 * norm(mus)
+        k = max(1, int(round(2.0 / paso)))
+        e = np.convolve(e, np.ones(k) / k, mode="same")
+        climax = float(ts[int(np.argmax(e))])
+        _b, drops, _bpm = self._ritmo_linea()
+        cl = next((c for c, s0, _e in p.posiciones() if c.get("grupo_climax")), None)
+        obj = drops[0] if drops else None
+        return {"t": ts, "e": e, "climax": round(climax, 2), "objetivo": obj, "total": total,
+                "plano_fuerte": next((round(s0, 2) for c, s0, _e in p.posiciones() if c is cl), None)}
+
+    def _medir_energia(self, tol=1.8):
+        """Las 3 partes de la regla: sube -> clímax en el momento más fuerte -> cierra."""
+        cv = self._curva_energia()
+        if cv is None:
+            return None
+        t, e, cl, total = cv["t"], cv["e"], cv["climax"], cv["total"]
+        tercio = e[t < min(cl, total) * 0.35]
+        antes = e[(t >= cl * 0.6) & (t < cl)]
+        cierre = e[t >= total * 0.88]
+        pico = float(e.max()) or 1.0
+        r = {"climax": cl, "objetivo": cv["objetivo"], "plano_fuerte": cv["plano_fuerte"],
+             "sube": bool(len(tercio) and len(antes) and tercio.mean() < antes.mean() * 0.95),
+             "en_su_lugar": cv["objetivo"] is None or abs(cl - cv["objetivo"]) <= tol,
+             "cierra": bool(len(cierre) and cierre.mean() < pico * 0.7),
+             "inicio": round(float(tercio.mean()) / pico, 2) if len(tercio) else None,
+             "final": round(float(cierre.mean()) / pico, 2) if len(cierre) else None}
+        r["cumple"] = r["sube"] and r["en_su_lugar"] and r["cierra"]
+        return r
+
+    def _regla_energia(self):
+        """REGLA FIJA (edits): curva de energía subida -> clímax -> cierre, con el clímax en el momento más fuerte.
+        Se mide; solo si algo no cumple se corrige (y se vuelve a medir)."""
+        p = self._p()
+        antes = self._medir_energia()
+        if antes is None:
+            return
+        arreglos = []
+        if not antes["en_su_lugar"] and antes["objetivo"] is not None:
+            # el pico cae lejos del momento más fuerte: menos golpes visuales lejos de él, uno fuerte en él
+            obj = antes["objetivo"]
+            lejos = [e for e in p.pistas["efectos"] if e["tipo"] in ("zoom_golpe", "sacudida")
+                     and e.get("grupo") == "auto" and abs(e["en"] - antes["climax"]) < 2.0 and abs(e["en"] - obj) > 2.0]
+            for e in lejos[::2]:
+                p.pistas["efectos"].remove(e)
+            p.agregar_efecto("sacudida", round(obj, 3), 0.5, 1.2)
+            arreglos.append("moví la fuerza al momento más fuerte")
+        if not antes["sube"]:
+            # el comienzo está tan cargado como el clímax: la mitad de los golpes del primer tercio fuera
+            tope = antes["climax"] * 0.35
+            ini = [e for e in p.pistas["efectos"] if e["tipo"] in ("zoom_golpe", "sacudida") and e["en"] < tope
+                   and e.get("grupo") == "auto"]
+            for e in ini[1::2]:
+                p.pistas["efectos"].remove(e)
+            if ini:
+                arreglos.append("aflojé el comienzo para que suba")
+        if not antes["cierra"]:
+            total = p.duracion()
+            fin = [e for e in p.pistas["efectos"] if e["tipo"] in ("zoom_golpe", "sacudida", "glitch")
+                   and e["en"] >= total * 0.88]
+            for e in fin:
+                p.pistas["efectos"].remove(e)
+            if fin:
+                arreglos.append("calmé el cierre")
+        if arreglos:
+            p.guardar()
+        despues = self._medir_energia() if arreglos else antes
+        self._hechos.append(("curva_energia", {}, {"ok": True, "antes": antes, "despues": despues,
+                                                    "arreglos": arreglos}))
+
+    def _color_estilo(self):
+        """REGLA FIJA (edits): el color es la LUT del estilo + nitidez suave, en todo el video (una sola vez)."""
+        p = self._p()
+        tipo = "lut_" + self._estilo_turno
+        # un solo color: los filtros de color del plan (anime, vivo, cine…) se pisaban con la LUT
+        from tools.editor_libre import FILTROS
+        from tools.proyecto import GOLPES
+        p.pistas["efectos"][:] = [e for e in p.pistas["efectos"] if e["tipo"] in GOLPES or e["tipo"] not in FILTROS
+                                  or e["tipo"] == tipo]
+        if not any(e["tipo"] == tipo for e in p.pistas["efectos"]):
+            p.agregar_efecto(tipo, 0.0, round(p.duracion(), 3))
+        else:
+            p.guardar()
+
+    def _medir_color(self):
+        """Mide el color del preview y lo compara con el MEDIDO de tu referencia; si se aleja (saturación o
+        calidez), corrige la LUT (fuerza / corrimiento cálido) y rehace el preview UNA vez. Solo toca lo que no
+        cumple."""
+        from tools import luts
+        estilo = self._estilo_turno
+        if estilo not in PLANTILLA_COLOR or self.proyecto is None:
+            return
+        p = self._p()
+        ef = next((e for e in p.pistas["efectos"] if e["tipo"] == "lut_" + estilo), None)
+        objetivo = _plantilla(PLANTILLA_COLOR[estilo])["medido"].get("color")
+        ruta = Path(self._video_turno) if self._video_turno else p.carpeta / "preview.mp4"
+        if ef is None or not objetivo or not ruta.is_file():
+            return
+        antes = luts.medir(ruta)
+        ok, motivos = luts.cumple(antes, objetivo)
+        res = {"ok": True, "medido": antes, "referencia": objetivo, "cumple": ok, "corregido": False}
+        if not ok:
+            nuevo = luts.corregir(float(ef.get("sat", 1.0)), float(ef.get("calido", 0.0)), antes, objetivo)
+            if nuevo:
+                ef["sat"], ef["calido"] = nuevo
+                p.guardar()
+                if self.ejecutar("preview", {})["ok"]:
+                    ruta = Path(self._video_turno) if self._video_turno else p.carpeta / "preview.mp4"
+                    res["medido"] = luts.medir(ruta)
+                    res["cumple"] = luts.cumple(res["medido"], objetivo)[0]
+                res.update(corregido=True, antes=antes, motivos=motivos)
+        self._hechos.append(("color_estilo", {"estilo": estilo}, res))
+
+    RAMPA_LENTO, RAMPA_RAPIDO = 0.45, 1.7
+
+    def _rampas(self, maximo=3, min_largo=0.8, separacion=3.0):
+        """REGLA FIJA (edits): rampas de velocidad en los planos más fuertes: LENTO antes del golpe y RÁPIDO después.
+        El plano conserva su largo en la línea de tiempo (los cortes siguen en el beat): se parte en 2 trozos del
+        mismo momento del video (grupo rampa_a / rampa_b). -> lista de segundos donde quedó cada golpe."""
+        p = self._p()
+        total = p.duracion()
+        beats, _d, _b = self._ritmo_linea()
+        rej = sorted({round(b, 3) for b in beats} | {round((x + y) / 2, 3) for x, y in zip(beats, beats[1:])})
+        pos = p.posiciones()
+        cands = []
+        for k, (c, s0, e0) in enumerate(pos):
+            if c.get("grupo") in ("rafaga", "rampa_a", "rampa_b", "final") or (c.get("velocidad") or 1) != 1:
+                continue
+            if e0 - s0 < min_largo or e0 > total * 0.88 or "momento" not in c:
+                continue
+            v = self._visto(p.d["medios"][c["medio"]]["ruta"], c["momento"])
+            nota = (v or {}).get("nota", 0.5) + (0.5 if c.get("grupo_climax") else 0)
+            cands.append((nota, k, c, s0, e0))
+        hechos = []
+        for nota, k, c, s0, e0 in sorted(cands, key=lambda x: -x[0]):
+            if len(hechos) >= maximo:
+                break
+            if any(abs(s0 - h) < separacion for h in hechos):
+                continue
+            largo = e0 - s0
+            # el golpe (paso de lento a rápido) en un beat o medio beat dentro del plano si se puede
+            dentro = [g for g in rej if s0 + largo * 0.4 <= g <= s0 + largo * 0.7]
+            la = (min(dentro, key=lambda g: abs(g - (s0 + largo * 0.55))) - s0) if dentro else largo * 0.55
+            lb = largo - la
+            m = float(c["momento"])
+            dur_m = float(p.d["medios"][c["medio"]].get("dur") or 1e9)
+            a0 = m - la * self.RAMPA_LENTO
+            b1 = m + lb * self.RAMPA_RAPIDO
+            if a0 < 0 or b1 > dur_m - 0.05:
+                continue
+            i = p.pistas["video"].index(c)
+            parte_a = dict(c, desde=round(a0, 3), hasta=round(m, 3), velocidad=self.RAMPA_LENTO, grupo="rampa_a")
+            parte_b = dict(c, id=_id_corto("c"), desde=round(m, 3), hasta=round(b1, 3), velocidad=self.RAMPA_RAPIDO,
+                           grupo="rampa_b")
+            parte_b.pop("transicion", None)
+            parte_a.pop("transicion", None)
+            if c.get("transicion"):
+                parte_b["transicion"] = c["transicion"]
+            p.pistas["video"][i:i + 1] = [parte_a, parte_b]
+            hechos.append(round(s0 + la, 2))
+        if hechos:
+            p.guardar()
+        return sorted(hechos)
+
     def _medir_edit(self):
         """Cortes/seg y plano mediano del edit (sin la ráfaga), para comparar con la plantilla."""
         p = self._p()
         pos = p.posiciones()
-        tomas = [e - s for c, s, e in pos if c.get("grupo") != "rafaga" and e - s > 0.05]
-        cortes = len([1 for c, s, _e in pos[1:] if c.get("grupo") != "rafaga"])
+        # una rampa de velocidad son 2 trozos del MISMO plano (lento + rápido): cuenta como un plano y sin corte
+        tomas, cortes = [], 0
+        for k, (c, s, e) in enumerate(pos):
+            if c.get("grupo") == "rafaga":
+                continue
+            if c.get("grupo") == "rampa_b" and tomas:
+                tomas[-1] += e - s
+                continue
+            if e - s > 0.05:
+                tomas.append(e - s)
+            cortes += k > 0
         return {"cortes_por_segundo": round(cortes / max(0.1, p.duracion()), 2),
                 "mediana": round(_mediana(tomas), 2) if tomas else None}
 
@@ -1240,6 +1603,7 @@ class AgenteEditor:
         if med["mediana"] and abs(med["mediana"] - ref_med) / ref_med > tol["mediana_toma"] * 1.6:
             corregido = self.ejecutar("cortes_amv", {})["ok"]
             med = self._medir_edit()
+        hecho["rampas"] = self._rampas()
         return {"medido": med, "referencia": {"cortes_por_segundo": ref, "mediana": ref_med},
                 "corregido": corregido, **hecho}
 
@@ -1774,12 +2138,22 @@ class AgenteEditor:
         if self.proyecto is not None and self._estilo_turno == "viaje":
             fin_ = plan.get("final") if isinstance(plan.get("final"), dict) else {}
             self.ejecutar("plantilla_viaje", {"titulo": fin_.get("palabra")})
+        if self.proyecto is not None and self._estilo_turno in PLANTILLA_COLOR:
+            self._transiciones_con_sentido()
+            if self.proyecto.pistas["musica"]:
+                self._regla_energia()
+            self._color_estilo()
         if self.proyecto is not None and self.proyecto.pistas["texto"]:
             self.ejecutar("acomodar_textos", {})
         if any(n == "agregar_clips" and ok for n, ok, _e in self._turno):
             if self.ejecutar("preview", {})["ok"]:
+                self._medir_color()
                 self._revisar()
-        return "", str(plan.get("pregunta") or "")
+        pregunta = str(plan.get("pregunta") or "")
+        if any(x.lower().endswith(EXT_AUDIO) for x in self.adjuntos) and re.search(r"canci|músic|music|beat|phonk",
+                                                                                   pregunta.lower()):
+            pregunta = ""                  # ya tiene su canción: la IA no puede preguntar (ni decir que puso otra)
+        return "", pregunta
 
     def _aplicar_plan(self, plan, videos):
         if not isinstance(plan.get("clips"), list) or not plan["clips"]:
@@ -2242,12 +2616,43 @@ def _describir(hechos, p=None):
             out.append(f"Cortes como tu AMV: {r.get('planos')} planos de los momentos más fuertes, "
                        f"{round(100 * (r.get('en_beat') or 0))} % de los cortes en un beat o medio beat de la canción "
                        f"({r.get('bpm')} BPM), plano mediano {r.get('mediana')} s.")
+            if r.get("vistos"):
+                out.append(f"Antes de elegirlos, {r['vistos']}.")
         elif nombre == "plantilla_amv":
             m, ref = r.get("medido") or {}, r.get("referencia") or {}
             out.append(f"Comparado con tu AMV: {m.get('cortes_por_segundo')} cortes/s (tu referencia "
                        f"{ref.get('cortes_por_segundo')}), plano mediano {m.get('mediana')} s (referencia "
                        f"{ref.get('mediana')} s)" + (" — lo corregí porque se alejaba" if r.get("corregido") else "")
-                       + "; color vivo.")
+                       + ".")
+            if r.get("rampas"):
+                out.append(f"Rampas de velocidad (lento antes del golpe, rápido después) en "
+                           f"{', '.join(_s(x) for x in r['rampas'])}, sin mover los cortes del beat.")
+        elif nombre == "curva_energia":
+            d = r.get("despues") or {}
+            partes = [("sube" if d.get("sube") else "NO sube del todo"),
+                      (f"clímax en {_s(d.get('climax'))}" + (f" (el momento más fuerte de la canción: {_s(d['objetivo'])})"
+                                                           if d.get("objetivo") is not None else "")),
+                      ("cierra bajando" if d.get("cierra") else "el cierre NO baja")]
+            txt = "Curva de energía: " + " → ".join(partes)
+            if r.get("arreglos"):
+                txt += " (" + "; ".join(r["arreglos"]) + ")"
+            out.append(txt + ".")
+        elif nombre == "transiciones_con_sentido":
+            q = r.get("quedan") or []
+            txt = f"Transiciones solo donde tienen sentido: de {r.get('total')}, "
+            txt += (f"dejé {len(q)} (" + ", ".join(sorted(set(q))) + ")" if q else "no dejé ninguna")
+            if r.get("quitadas"):
+                txt += f" y cambié {r['quitadas']} por corte seco (no caían en un golpe, el drop ni un cambio de sección)"
+            out.append(txt + ".")
+        elif nombre == "color_estilo":
+            m, ref = r.get("medido") or {}, r.get("referencia") or {}
+            txt = (f"Color: LUT del estilo {a.get('estilo')} + nitidez suave; saturación {m.get('saturacion')} "
+                   f"(tu referencia {ref.get('saturacion')}), calidez {m.get('calido')} (referencia {ref.get('calido')})")
+            if r.get("corregido"):
+                txt += " — la ajusté porque " + " y ".join(r.get("motivos") or ["se alejaba"]) + " se alejaba"
+            if not r.get("cumple"):
+                txt += " (todavía no llega del todo: tu video de origen tiene otro color)"
+            out.append(txt + ".")
         elif nombre == "plantilla_cinematico":
             m, ref = r.get("medido") or {}, r.get("referencia") or {}
             out.append(f"Estilo de tu edit de Rango: plano mediano {m.get('mediana')} s (referencia "
@@ -2285,7 +2690,9 @@ def _describir(hechos, p=None):
         elif nombre == "rafaga":
             out.append(f"Ráfaga de {r.get('cortes')} cortes (uno cada {r.get('cada')} s) con los momentos más fuertes,"
                        f" en {_s(r.get('en'))}" + (" con flash blanco en el primer golpe" if a.get("flash", True) else "")
-                       + "." + (f" Ojo: {r['aviso']}." if r.get("aviso") else ""))
+                       + "." + (f" Ojo: {r['aviso']}." if r.get("aviso") else "")
+                       + (f" Justo después, en {_s(r['climax'])}, va el plano más fuerte del video (clímax)."
+                          if r.get("climax") is not None else ""))
         elif nombre == "mover_clip":
             out.append("Cambié el orden de los clips.")
         elif nombre == "bajar_musica":
@@ -2653,6 +3060,9 @@ def _mediana(v):
     v = sorted(v)
     n = len(v)
     return (v[n // 2] if n % 2 else (v[n // 2 - 1] + v[n // 2]) / 2) if n else 0.0
+
+
+PLANTILLA_COLOR = {"amv": "amv", "cinematico": "cinematico", "viaje": "viaje_cinematico", "vlog": "vlog_sfx"}
 
 
 def _plantilla(nombre):

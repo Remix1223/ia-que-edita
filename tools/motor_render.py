@@ -35,9 +35,12 @@ def _f(x):
 
 
 # ----------------------------------------------------------------------------- piezas del grafo
-def _filtro_golpe(tipo, dur, intensidad, W, H):
+def _filtro_golpe(tipo, dur, intensidad, W, H, e=None):
     """Filtro para un tramo YA recortado (su t empieza en 0). Devuelve cadena de filtros (V->V, mismo tamaño)."""
     k = float(intensidad)
+    if tipo.startswith("lut_"):                         # color del estilo (LUT 3D) + nitidez suave
+        from tools import luts
+        return luts.filtro(tipo[4:], k, min(W, H) / 1080, (e or {}).get("calido", 0.0), (e or {}).get("sat", 1.0))
     D = max(0.05, float(dur))
     if tipo == "destello":
         return f"eq=brightness='{0.85 * k:.3f}*max(0\\,1-t/{D:.3f})':eval=frame"
@@ -377,7 +380,7 @@ def construir(p: Proyecto, escala=1.0, fps=None):
             cad = f"trim=start={_f(x)}:end={_f(y)},setpts=PTS-STARTPTS"
             for a, b, e in efs:
                 if a <= x + 1e-6 and b >= y - 1e-6:                          # este efecto está activo aquí
-                    fx = _filtro_golpe(e["tipo"], b - a, e.get("intensidad", 1.0), W, H)
+                    fx = _filtro_golpe(e["tipo"], b - a, e.get("intensidad", 1.0), W, H, e)
                     # el filtro cuenta su t desde el inicio DEL EFECTO, no del tramo
                     cad += f",setpts=PTS-STARTPTS+{_f(x - a)}/TB,{fx},setpts=PTS-STARTPTS"
             partes.append(cad)

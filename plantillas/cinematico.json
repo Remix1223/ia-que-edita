@@ -163,7 +163,7 @@
    "max": 6
   },
   "flashes": "en el drop de la música y antes del final",
-  "color": "cine",
+  "color": "lut_cinematico",
   "rafaga_drop": false,
   "golpes_al_ritmo": false,
   "final": {

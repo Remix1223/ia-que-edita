@@ -10,6 +10,7 @@ Archivo: luna_preferencias.json junto a main.py (en .gitignore: es tuyo, no se s
 - ritmo: multiplica el largo de los planos (1 = como tu referencia; >1 más lento, <1 más rápido).
 - sat / calido: corrimiento del color sobre la LUT del estilo (lo que elegiste en «🎨 Colores»).
 - texto: el estilo de texto que elegiste en «🔤 Texto feo».
+- _musica: canciones usadas (con género y si te gustaron), géneros que eliges y las que ya te enseñó.
 - ab: cuántas veces elegiste la versión más rápida o la más calmada.
 """
 import json
@@ -68,6 +69,47 @@ def contar(estilo, clave, sub=None):
         e.setdefault(clave, {})
         e[clave][sub] = int(e[clave].get(sub, 0)) + 1
     _escribir(d)
+
+
+# ----------------------------------------------------------------------------- música
+def musica():
+    """-> {"usadas": [{"id", "titulo", "artista", "genero", "grupo", "gusto"}], "generos": {genero: veces}, "mostradas"}"""
+    return {"usadas": [], "generos": {}, "mostradas": [], **(_leer().get("_musica") or {})}
+
+
+def _guardar_musica(m):
+    d = _leer()
+    d["_musica"] = m
+    _escribir(d)
+
+
+def _ficha(c):
+    return {k: c.get(k) for k in ("id", "titulo", "artista", "genero", "grupo")}
+
+
+def musica_elegida(c):
+    """La canción que se queda en el edit (recomendada o dicha por ti)."""
+    m = musica()
+    antes = next((u for u in m["usadas"] if u.get("id") and u["id"] == c.get("id")), {})
+    m["usadas"] = [u for u in m["usadas"] if u is not antes][-39:] + [dict(_ficha(c), gusto=antes.get("gusto", 0))]
+    if c.get("genero"):
+        m["generos"][c["genero"]] = m["generos"].get(c["genero"], 0) + 1
+    _guardar_musica(m)
+
+
+def musica_mostrada(canciones):
+    m = musica()
+    m["mostradas"] = (m["mostradas"] + [_ficha(c) for c in canciones])[-30:]
+    _guardar_musica(m)
+
+
+def musica_gusto(id_, valor):
+    """valor = 1 (me gusta: se puede volver a recomendar) o -1 (la cambiaste)."""
+    m = musica()
+    for u in m["usadas"]:
+        if id_ and u.get("id") == id_ and not (valor < 0 < u.get("gusto", 0)):
+            u["gusto"] = valor
+    _guardar_musica(m)
 
 
 def resumen(estilo):

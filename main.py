@@ -381,6 +381,45 @@ class TarjetaMomentos(QFrame):
         _aparecer(self)
 
 
+class TarjetaCanciones(QFrame):
+    """Las 3 canciones recomendadas: por qué encaja cada una, ▶️ Escuchar y Usar esta."""
+    elegido = Signal(dict)
+
+    def __init__(self, canciones):
+        super().__init__()
+        self.setStyleSheet("QFrame{background:rgba(22,20,50,0.78);border:1px solid rgba(255,255,255,0.14);"
+                           "border-radius:18px;} QLabel{background:transparent;border:none;color:#EEEBFF;}")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(14, 12, 14, 12)
+        lay.setSpacing(6)
+        for i, c in enumerate(canciones, 1):
+            nombre = f"{c['titulo']} — {c['artista']}"
+            titulo = QLabel(f"{i}. {nombre}")
+            titulo.setTextFormat(Qt.PlainText)
+            titulo.setFont(QFont(FUENTE, 11, QFont.DemiBold))
+            titulo.setWordWrap(True)
+            lay.addWidget(titulo)
+            sub = QLabel(f"{c.get('grupo', '')} · {c.get('genero', '')}")
+            sub.setTextFormat(Qt.PlainText)
+            sub.setStyleSheet("color:#A8A3D6;")
+            sub.setFont(QFont(FUENTE, 9))
+            lay.addWidget(sub)
+            fila = QHBoxLayout()
+            for txt, op in (("▶️ Escuchar", {"texto": nombre, "valor": c["id"], "accion": "escuchar"}),
+                            ("✅ Usar esta", {"texto": f"Usar «{c['titulo']}»",
+                                             "valor": f"Usar la recomendada {c['id']}", "accion": "directo"})):
+                b = QPushButton(txt)
+                b.setCursor(Qt.PointingHandCursor)
+                b.setFont(QFont(FUENTE, 10))
+                b.setStyleSheet(ESTILO_CHIP)
+                b.clicked.connect(lambda _=False, o=op: self.elegido.emit(o))
+                fila.addWidget(b)
+            fila.addStretch(1)
+            lay.addLayout(fila)
+        self.setMaximumWidth(560)
+        _aparecer(self)
+
+
 class TarjetaVideo(QFrame):
     def __init__(self, ruta, titulo=None):
         super().__init__()
@@ -705,6 +744,22 @@ class HiloMusica(QThread):
             self.fallo.emit(str(e))
 
 
+class HiloEscuchar(QThread):
+    """Baja y recorta el trozo de una canción recomendada sin congelar la ventana."""
+    listo = Signal(dict)
+    fallo = Signal(str)
+
+    def __init__(self, handler, id_):
+        super().__init__()
+        self.handler, self.id_ = handler, id_
+
+    def run(self):
+        try:
+            self.listo.emit(self.handler.escuchar_cancion(self.id_))
+        except Exception as e:  # noqa: BLE001
+            self.fallo.emit(str(e))
+
+
 class HiloCharla(QThread):
     """Conversa con Luna mientras ella está editando un video."""
     listo = Signal(dict)
@@ -766,6 +821,7 @@ class Ventana(QWidget):
         # --- música
         self.musica = None
         self.lista_musica, self.idx_musica = [], -1
+        self._escuchando = False                         # preparando el trozo de una recomendada
         self.vol_musica = float(self.ajustes.get("volumen_musica", 0.6))
         self._fade = None
         if QMediaPlayer is not None:
@@ -1148,6 +1204,9 @@ class Ventana(QWidget):
         if accion == "editar_linea":
             self._linea_de_tiempo()
             return
+        if accion == "escuchar":                         # los botones se quedan: puedes escuchar las 3 y elegir
+            self._escuchar(op)
+            return
         if accion == "directo":                          # botón de la editora: va a Luna, no al reproductor
             if self.hilo and self.hilo.isRunning():
                 return
@@ -1169,6 +1228,29 @@ class Ventana(QWidget):
                 return
             archivos = rutas
         self.enviar(op["texto"], archivos, valor=op.get("valor") or None)
+
+    def _escuchar(self, op):
+        """▶️ Escuchar una recomendada (si ya está sonando esa, la para)."""
+        actual = self.lista_musica[self.idx_musica] if self.lista_musica and self.idx_musica >= 0 else {}
+        if actual.get("id") == op["valor"]:
+            self._musica_parar()
+            return
+        if self._escuchando or (self.hilo and self.hilo.isRunning()):
+            return
+        self._escuchando = True
+        self._ocupado(True, "Preparando el trozo de la canción…")
+        hilo = HiloEscuchar(self.handler, op["valor"])
+        hilo.finished.connect(self._fin_escuchar)
+
+        def sonar(r):
+            self.parar_voz()                              # que la voz de Luna no tape la canción
+            self._musica_reproducir([dict(r, id=op["valor"], fragmento=True)])
+        self._lanzar_aux(hilo, sonar)
+
+    def _fin_escuchar(self):
+        self._escuchando = False
+        if not (self.hilo and self.hilo.isRunning()):
+            self._ocupado(False)
 
     def _linea_de_tiempo(self):
         """Línea de tiempo sencilla: cambiar las palabras (texto y tiempos) y los planos (segundo y efecto)."""
@@ -1250,6 +1332,8 @@ class Ventana(QWidget):
         # 1) Música: se maneja al instante, también mientras Luna edita un video
         if not archivos and not sin_musica:
             intent = self.handler.intencion_musica(valor or texto, en_flujo=False)
+            if intent and intent["accion"] in ("reproducir", "siguiente") and self.handler.espera_cancion():
+                intent = None                             # «pon X» mientras Luna pregunta la música del edit
             if intent:
                 self._agregar(Burbuja(texto, True, self._ancho_burbuja()))
                 self._lanzar_aux(HiloMusica(self.handler, intent), self._resp_musica)
@@ -1262,6 +1346,8 @@ class Ventana(QWidget):
             self._lanzar_aux(HiloCharla(self.handler, texto), self._resp_charla)
             return
         # 3) Camino normal
+        if self.lista_musica and self.lista_musica[self.idx_musica].get("fragmento"):
+            self._musica_parar()
         self.adjuntos = []
         self._actualiza_adj()
         self._quitar_chips()
@@ -1315,6 +1401,10 @@ class Ventana(QWidget):
             self._agregar(TarjetaVideo(r["video_b"], "Versión B"))
         if r.get("momentos"):
             tarjeta = TarjetaMomentos(r["momentos"])
+            tarjeta.elegido.connect(self._chip)
+            self._agregar(tarjeta)
+        if r.get("canciones"):
+            tarjeta = TarjetaCanciones(r["canciones"])
             tarjeta.elegido.connect(self._chip)
             self._agregar(tarjeta)
         self._poner_chips(r.get("opciones") or [])
@@ -1614,6 +1704,9 @@ class Ventana(QWidget):
 
     def _musica_estado(self, estado):
         if QMediaPlayer is not None and estado == QMediaPlayer.MediaStatus.EndOfMedia:
+            if self.lista_musica and self.lista_musica[self.idx_musica].get("fragmento"):
+                self._musica_parar()                     # el trozo de una recomendada suena una vez
+                return
             self._musica_siguiente(auto=True)
 
     def _slider_volumen(self, v):

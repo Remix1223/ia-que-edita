@@ -158,9 +158,12 @@ def _groq(modelo, sistema, usuario, max_tokens):
 
 
 # ----------------------------------------------------------------------------- rotación
-def pedir_json(sistema, usuario, max_tokens=2500, video=None, on_estado=None, registro=None, imagen=None):
+def pedir_json(sistema, usuario, max_tokens=2500, video=None, on_estado=None, registro=None, imagen=None,
+               una_respuesta=False, lista_en=None):
     """-> (dict, nombre_legible). video = ruta de un mp4; imagen = bytes de un JPEG (p. ej. una hoja de
     miniaturas). Video e imagen solo los pueden ver los modelos Gemini.
+    una_respuesta = si el modelo contesta algo que no es JSON no se gasta otra petición en el siguiente.
+    lista_en = clave donde se mete la respuesta si el modelo devolvió la lista suelta en vez del objeto.
     registro = lista donde se anota cada petición hecha [(modelo, ok, motivo)]."""
     errores = []
     video_parte = None
@@ -191,9 +194,13 @@ def pedir_json(sistema, usuario, max_tokens=2500, video=None, on_estado=None, re
                 else:
                     texto, version = _groq(m, sistema, usuario, max_tokens)
                 d = _json_de(texto)
+                if lista_en and isinstance(d, list):
+                    d = {lista_en: d}
                 if not isinstance(d, dict):
                     if registro is not None:
                         registro.append((m, False, "JSON inválido"))
+                    if una_respuesta:
+                        raise SinCuota(f"{nombre(m)} devolvió algo que no es JSON")
                     raise _Falla("devolvió algo que no es JSON")
                 if registro is not None:
                     registro.append((m, True, version))

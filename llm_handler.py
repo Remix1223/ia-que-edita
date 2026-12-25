@@ -554,6 +554,17 @@ class LLMHandler:
         # una vez que empezó una sesión de edición, todo sigue con la editora (aunque el primer turno fallara)
         return bool(vids_subidos) or self.agente is not None
 
+    def espera_cancion(self):
+        """La editora está preguntando la música del edit: «pon X» es para el edit, no para el reproductor."""
+        a = self.agente
+        return a is not None and bool(a._espera_cancion or a._pendiente)
+
+    def escuchar_cancion(self, id_):
+        """▶️ Escuchar: el trozo que usaría de una canción recomendada (orden para el reproductor)."""
+        if self.agente is None:
+            raise RuntimeError("esa recomendación es de una sesión que ya cerré")
+        return self.agente.escuchar(id_)
+
     def _editar_con_agente(self, texto, archivos):
         from tools.agente_editor import AgenteEditor
         if any(s in _n(texto) for s in self.SALIR_EDITOR):
@@ -576,6 +587,7 @@ class LLMHandler:
         out = self._r(r["texto"], opciones, r["video"], voz=r.get("voz") or None)
         out["momentos"] = r.get("momentos") or []
         out["video_b"] = r.get("video_b")
+        out["canciones"] = r.get("canciones") or []
         out["fallos"] = r["fallos"]
         out["peticiones"] = r.get("peticiones", [])
         return out

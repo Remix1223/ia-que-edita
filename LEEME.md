@@ -26,6 +26,7 @@ te enseña previews y lo renderiza. En gameplay se queda con los mejores momento
 - `tools/asistente_edicion.py`: el asistente que pregunta y enseña previews.
 - `tools/modo_amv.py`, `tools/estilo_frases.py`: estilos AMV al ritmo y frases clave.
 - `tools/dj.py`: el DJ: analiza el video y elige la música que mejor le pega (tu carpeta, Jamendo o generada).
+- `tools/recomendar_musica.py`: si no dices canción, 3 distintas para ESE video, comprobadas en YouTube (1 petición como mucho).
 - `tools/ritmos.py`: música hecha por código sin derechos: phonk, trap, electro, dembow, bachata y lofi.
 - `tools/musica.py`, `tools/sfx.py`, `tools/stickers.py`: música, sonidos y GIFs.
 - `clipping/`: saca clips verticales de streams y videos largos (botón 🎬 Clipping).

@@ -33,29 +33,35 @@ def _id(url):
     return m.group(1) if m else None
 
 
-def ya_bajada(url):
+def ya_bajada(url, carpeta=None):
+    carpeta = carpeta or CARPETA
     vid = _id(url)
-    if not vid or not CARPETA.is_dir():
+    if not vid or not carpeta.is_dir():
         return None
-    return next((p for p in CARPETA.glob(f"*[[]{vid}[]].mp3")), None)
+    return next((p for e in ("mp3", "m4a") for p in carpeta.glob(f"*[[]{vid}[]].{e}")), None)
 
 
-def bajar_audio(url, progreso=None, timeout=900):
-    """-> Path del mp3 en musica/. Lanza RuntimeError con un mensaje claro si no se pudo."""
+def bajar_audio(url, progreso=None, timeout=900, carpeta=None, mp3=True, vigente=lambda: True):
+    """-> Path del mp3 en musica/ (o en `carpeta`; mp3=False deja el m4a original, sin
+    esperar la conversión). Lanza RuntimeError con un mensaje claro si no se pudo."""
     url = buscar_link(url) or url
-    hecho = ya_bajada(url)
+    carpeta = carpeta or CARPETA
+    hecho = ya_bajada(url) or ya_bajada(url, carpeta)
     if hecho:
         return hecho
     from clipping import descargas as D
-    CARPETA.mkdir(parents=True, exist_ok=True)
+    carpeta.mkdir(parents=True, exist_ok=True)
     if progreso:
         progreso("Bajando el audio de YouTube…")
+    convertir = ["-x", "--audio-format", "mp3" if mp3 else "m4a", "--audio-quality", "2"]
     errores = []
     for cliente, nav in D._intentos(url):
+        if not vigente():                       # ya no hace falta (p. ej. eligió otra): no seguir reintentando
+            raise RuntimeError("descarga cancelada")
         args = [sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-playlist", "--no-color",
-                "-f", "bestaudio[ext=m4a]/bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "2",
+                "-f", "bestaudio[ext=m4a]/bestaudio/best", *convertir,
                 "--remote-components", "ejs:github", "--restrict-filenames", "--no-overwrites",
-                "-o", str(CARPETA / "%(title).60s [%(id)s].%(ext)s")]
+                "-o", str(carpeta / "%(title).60s [%(id)s].%(ext)s")]
         if D.deno():
             args += ["--js-runtimes", f"deno:{D.deno()}"]
         if D.ffmpeg_bueno():
@@ -70,7 +76,7 @@ def bajar_audio(url, progreso=None, timeout=900):
         except subprocess.TimeoutExpired:
             errores.append("la descarga tardó demasiado")
             continue
-        hecho = ya_bajada(url)
+        hecho = ya_bajada(url, carpeta)
         if r.returncode == 0 and hecho:
             return hecho
         errores.append(D.limpiar_error(r.stderr or "yt-dlp falló"))
@@ -185,28 +191,3 @@ def elegir(resultados, pedido):
 def mmss(s):
     s = int(s or 0)
     return f"{s // 60}:{s % 60:02d}"
-
-
-# ----------------------------------------------------------------------------- recomendar una canción para el video
-# (sin IA: según lo que el análisis ya dijo del video)
-RECOMENDADAS = [
-    # (claves del video, consulta, razón) — en orden: lo más específico primero; la acción es lo general
-    (("victoria", "gana", "gano", "campeon", "champion", "winner", "triunfo", "derrota", "knockout", "nocaut"),
-     "Spandau Ballet Gold", "es una pelea de victoria"),
-    (("triste", "llora", "despedida", "muerte", "muere"), "Hans Zimmer Time Inception", "es emotivo y triste"),
-    (("terror", "miedo", "susto", "misterio", "jumpscare"), "Kordhell Murder In My Mind", "tiene tensión y miedo"),
-    (("gracioso", "meme", "humor", "chiste"), "Kevin MacLeod Sneaky Snitch", "es de humor"),
-    (("calmado", "relax", "paisaje", "viaje"), "Oneheart Snowfall", "es tranquilo"),
-]
-ACCION = ("Interworld Metamorphosis", "es acción pura")
-
-
-def recomendar(mapa):
-    """-> (consulta, razón) de una canción que encaje con el video (sin IA: con lo que dijo el análisis)."""
-    partes = [mapa.get("resumen"), mapa.get("ambiente"), mapa.get("tipo"), mapa.get("titulo")]
-    partes += [f"{m.get('tipo')} {m.get('que_pasa')}" for m in mapa.get("momentos") or []]
-    x = " " + _n(" ".join(str(p or "") for p in partes)) + " "
-    for claves, consulta, razon in RECOMENDADAS:
-        if sum(x.count(f" {k}") for k in claves) >= 2:
-            return consulta, razon
-    return ACCION

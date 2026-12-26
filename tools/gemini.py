@@ -187,7 +187,7 @@ Responde SOLO un JSON válido con esta forma exacta:
  "titulo": "título corto y llamativo en español",
  "stickers": ["3 a 5 búsquedas en INGLÉS de 1-3 palabras para GIFs virales del tema"]
 }
-Los segundos son del video que ves. Incluye entre 4 y 15 momentos, los más interesantes primero en intensidad."""
+Los segundos son del video que ves y son segundos TOTALES (3:04 = 184, nunca 304). Incluye entre 4 y 15 momentos, los más interesantes primero en intensidad."""
 
 
 PARTE_SEG = 1200          # los videos largos se analizan en partes de 20 min (Gemini ve mejor y no se pasa del límite)

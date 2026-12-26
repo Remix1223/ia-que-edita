@@ -520,6 +520,12 @@ class LLMHandler:
                 r = self._editar_con_agente(texto, archivos)
                 self._anotar(texto, r)
                 return r
+            from tools import preguntas as PR
+            g = PR.general(texto) if not archivos and not (self.asist is not None and self.asist.activo) else None
+            if g:                                    # qué sabe hacer, estilos, cómo se usa… sin video abierto
+                r = self._r(g["texto"], [BOTON_EDITAR], voz=g["voz"])
+                self._anotar(texto, r)
+                return r
             it = self.intencion_musica(texto, en_flujo=False)
             if it and not archivos:
                 r = self.ejecutar_musica(it)
@@ -554,13 +560,18 @@ class LLMHandler:
         # una vez que empezó una sesión de edición, todo sigue con la editora (aunque el primer turno fallara)
         return bool(vids_subidos) or self.agente is not None
 
+    def es_pregunta(self, texto):
+        """Con la editora abierta, «¿qué canción le pusiste?» se responde: no es una orden para el reproductor."""
+        from tools.preguntas import es_pregunta
+        return self.agente is not None and es_pregunta(texto) and not any(v in _n(texto) for v in self.VERBOS_FUERTES)
+
     def espera_cancion(self):
         """La editora está preguntando la música del edit: «pon X» es para el edit, no para el reproductor."""
         a = self.agente
         return a is not None and bool(a._espera_cancion or a._pendiente)
 
     def escuchar_cancion(self, id_):
-        """▶️ Escuchar: el trozo que usaría de una canción recomendada (orden para el reproductor)."""
+        """▶️ Escuchar: el link de YouTube de una canción recomendada, cerca del estribillo (no se baja nada)."""
         if self.agente is None:
             raise RuntimeError("esa recomendación es de una sesión que ya cerré")
         return self.agente.escuchar(id_)

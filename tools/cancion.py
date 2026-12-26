@@ -128,9 +128,10 @@ def analizar(ruta):
     return out
 
 
-def mejor_tramo(ruta, dur, pos=0.4):
+def mejor_tramo(ruta, dur, pos=0.4, evitar=()):
     """-> {"desde", "hasta", "climax" (segundo de la canción), "etiqueta", "fuerza"} o None si no hay clímax claro.
-    El clímax queda a ~pos del edit; el inicio cae en un beat del mismo compás que el clímax."""
+    El clímax queda a ~pos del edit; el inicio cae en un beat del mismo compás que el clímax.
+    evitar = clímax (segundos de la canción) que ya se usaron: para «usa otra parte»."""
     a = analizar(ruta)
     beats = np.asarray(a["beats"])
     total = a["dur"]
@@ -138,6 +139,8 @@ def mejor_tramo(ruta, dur, pos=0.4):
     mejores = []
     for c, rep in zip(a["climax"], a["repite"]):
         t = c["t"]
+        if any(abs(t - e) < 4.0 for e in evitar):
+            continue
         ini = t - pos * dur
         # el corte de entrada en un beat que esté un número entero de compases antes del clímax
         cand = beats[(beats <= t) & (((np.searchsorted(beats, t) - np.arange(len(beats))) % 4) == 0)]

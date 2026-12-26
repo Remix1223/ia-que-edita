@@ -172,7 +172,9 @@ class AgenteEditor:
         self._canciones = {}          # id -> canción que ya se enseñó en esta sesión (sus botones siguen valiendo)
         self._tres = []               # las recomendadas de este turno (salen como tarjeta)
         self._tres_ultimas = []       # las últimas 3 que se enseñaron («usa la 2»)
-        self._eligio_musica = False   # ya eligió: se deja de preparar los trozos para escuchar
+        self._fichas = {}             # ruta del mp3 -> {"titulo", "artista", "genero", "por_que"} (para responder)
+        self._por_editar = []         # videos sobre los que solo preguntó: el próximo pedido los edita
+        self._ultimas_opciones = []   # botones del último turno: una pregunta no te los quita
         self._espera_cancion = False  # tocó «Otra (dime cuál)»: el próximo mensaje es el nombre
         self.mapas = {}               # ruta -> mapa del video (analizar_video)
         self._estilo_turno = None     # estilo del último plan (amv, vlog…): decide qué plantilla aplica el código
@@ -230,16 +232,26 @@ class AgenteEditor:
         raise ErrorEdicion(f"no encuentro el {que} «{nombre}». Los que tengo: {hay}")
 
     # ------------------------------------------------------------------ herramientas
+    @staticmethod
+    def _archivo_mapa(ruta):
+        st = os.stat(ruta)
+        return CARPETA_MAPAS / (hashlib.sha1(f"{ruta}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()[:14] + ".json")
+
+    def mapa_guardado(self, ruta):
+        """El análisis que ya se hizo de ese video, o None. Solo lee: no gasta peticiones."""
+        try:
+            return _arreglar_tiempos(json.loads(self._archivo_mapa(ruta).read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            return None
+
     def h_analizar_video(self, archivo):
         ruta = self._resolver(archivo, EXT_VIDEO, "video")
-        st = os.stat(ruta)
-        clave = hashlib.sha1(f"{ruta}|{st.st_mtime_ns}|{st.st_size}".encode()).hexdigest()[:14]
         CARPETA_MAPAS.mkdir(parents=True, exist_ok=True)
-        cache = CARPETA_MAPAS / f"{clave}.json"
+        cache = self._archivo_mapa(ruta)
         if cache.is_file():
-            mapa = json.loads(cache.read_text(encoding="utf-8"))
+            mapa = _arreglar_tiempos(json.loads(cache.read_text(encoding="utf-8")))
         else:
-            mapa = self._mapa(ruta)
+            mapa = _arreglar_tiempos(self._mapa(ruta))
             if not mapa.get("avisos"):            # un análisis incompleto (p. ej. Gemini saturado) no se guarda:
                 cache.write_text(_json(mapa), encoding="utf-8")   # la próxima vez se vuelve a intentar
         # qué juego es (con lo que ya hay: análisis, nombre, resumen, lo que dice): 0 peticiones
@@ -508,7 +520,7 @@ class AgenteEditor:
         return r
 
     def h_poner_musica(self, archivo=None, consulta=None, genero=None, inicio=0.0, desde=None, volumen=0.6,
-                       ducking=True, alinear_drop_a_segundo=None, quitar=False):
+                       ducking=True, alinear_drop_a_segundo=None, quitar=False, evitar=()):
         p = self._p()
         if quitar:
             ids = [m["id"] for m in p.pistas["musica"]]
@@ -547,10 +559,12 @@ class AgenteEditor:
             try:
                 from tools import cancion as CN
                 self._estado("Buscando el estribillo y el clímax de la canción…")
-                tramo = CN.mejor_tramo(ruta, max(4.0, p.duracion() - en))
+                tramo = CN.mejor_tramo(ruta, max(4.0, p.duracion() - en), evitar=evitar)
             except Exception as e:  # noqa: BLE001
                 _log(f"mejor_tramo falló: {e}")
                 tramo = None
+            if evitar and not tramo:
+                raise ErrorEdicion("esta canción no tiene otra parte tan clara; dime tú desde qué segundo la uso")
             if tramo:
                 ini_cancion = tramo["desde"]
                 if alinear_drop_a_segundo is not None:      # el clímax cae justo en el segundo pedido
@@ -571,7 +585,11 @@ class AgenteEditor:
         m = p.buscar(mid)[2]
         if tramo and m["desde"] <= tramo["climax"] < m["desde"] + m["dur"]:
             m["climax"] = tramo["climax"]                  # segundo DE LA CANCIÓN (la ráfaga va ahí)
-            p.guardar()
+            m["tramo_que"] = tramo["etiqueta"]
+        m.update(self._fichas.get(str(ruta)) or {})         # título, artista, género: para responder tus preguntas
+        if ritmo:
+            m["bpm"] = round(ritmo["bpm"], 1)
+        p.guardar()
         r = {"id": mid, "cancion": descripcion, "en": m["en"], "desde_cancion": round(m["desde"], 2),
              "dur": m["dur"]}
         if tramo:
@@ -732,12 +750,12 @@ class AgenteEditor:
                 "sacudidas": sum(1 for e in efs if e["tipo"] == "sacudida"),
                 "segundos_golpes": [t for t, _f in elegidos][:20]}
 
-    def h_bajar_musica(self, url, titulo=None, canal=None):
-        """Baja el audio de un link de YouTube a musica/ (solo ese video, nunca la playlist)."""
+    def h_bajar_musica(self, url, titulo=None, canal=None, dur=None):
+        """Baja el audio de un link de YouTube a musica/ (solo ese video; de un mix largo, su mejor trozo)."""
         from tools import musica_youtube as MY
         ya = MY.ya_bajada(MY.buscar_link(url) or url)
         try:
-            ruta = MY.bajar_audio(url, self._estado)
+            ruta = MY.bajar_mejor_parte(url, self._estado, dur)
         except RuntimeError as e:
             raise ErrorEdicion(str(e)) from e
         return {"ruta": str(ruta), "nombre": Path(ruta).stem, "ya_estaba": bool(ya), "titulo": titulo,
@@ -748,7 +766,7 @@ class AgenteEditor:
         from tools import musica_youtube as MY
         self._estado(f"Buscando «{consulta}» en YouTube…")
         try:
-            rs = MY.buscar(f"{consulta} official audio")
+            rs = MY.buscar(consulta, 8) if MY.es_variante(consulta) else MY.buscar(f"{consulta} official audio")
         except RuntimeError as e:
             raise ErrorEdicion(str(e)) from e
         if not rs:
@@ -1736,53 +1754,61 @@ class AgenteEditor:
         self.ejecutar("preview", {})
         return f"Listo: colores {look.replace('mas', 'más').replace('calidos', 'cálidos').replace('frios', 'fríos')}. Lo recuerdo para la próxima vez."
 
-    def _otra_musica(self):
+    def _otra_musica(self, genero=None):
         mapa = next(iter(self.mapas.values()), {}) if self.mapas else {}
         if not mapa:                                 # proyecto reabierto: el análisis está guardado (0 peticiones)
             v = next((m["ruta"] for m in self._p().d["medios"].values() if m["ruta"].lower().endswith(EXT_VIDEO)), None)
             if v:
                 r = self.ejecutar("analizar_video", {"archivo": v})
                 mapa = r if r["ok"] else {}
-        return self._recomendar_tres(mapa)
+        return self._recomendar_tres(mapa, genero)
 
     # ------------------------------------------------------------------ música: 3 recomendaciones
-    def _recomendar_tres(self, mapa=None):
-        """3 canciones distintas y comprobadas en YouTube. mapa = video nuevo; None = «Otras 3» del mismo video."""
+    def _recomendar_tres(self, mapa=None, genero=None):
+        """3 canciones distintas y comprobadas en YouTube (sin bajar nada). mapa = video nuevo; None = «Otras 3» del
+        mismo video. genero = "latino" (🎶 Algo latino) o uno concreto («ponle una bachata»)."""
         from tools import recomendar_musica as RM
+        latino = genero == "latino"
         if mapa is not None or self._rec is None:
             self._rec = RM.Recomendador()
-        self._rec.on_estado, self._rec.registro = self._estado, self.peticiones
+        rec = self._rec
+        rec.on_estado, rec.registro = self._estado, self.peticiones
+        base = mapa if mapa is not None else rec.mapa
         try:
-            self._tres = self._rec.nuevo(mapa or {}).tres() if mapa is not None or not self._rec.mapa else \
-                self._rec.otras()
+            if genero and not latino:
+                self._tres = rec.nuevo(base, genero).tres()
+            elif mapa is not None or not rec.mapa:
+                self._tres = rec.nuevo(base or {}).tres(latino)
+            else:
+                self._tres = rec.otras(latino)
         except RuntimeError as e:                    # YouTube no responde: no se enseña nada sin comprobar
             self._tres = []
             self.notas.append(f"no pude comprobar canciones: {str(e)[:200]}")
-        for c, motivo in self._rec.descartadas:
+        for c, motivo in rec.descartadas:
             _log(f"música descartada: {c['titulo']} - {c['artista']} ({motivo})")
-        self._rec.descartadas = []
-        if self._rec.sin_ia:
-            _log(f"música sin IA: {self._rec.sin_ia}")
+        rec.descartadas = []
+        if rec.sin_ia:
+            _log(f"música sin IA: {rec.sin_ia}")
             self.notas.append("la IA no estaba disponible para la música: son de mi lista de respaldo")
         self._canciones.update({c["id"]: c for c in self._tres})
         if self._tres:
-            self._tres_ultimas = ultimas = list(self._tres)
-            self._eligio_musica = False
-            RM.preparar(ultimas, lambda: self._tres_ultimas is ultimas and not self._eligio_musica)
+            self._tres_ultimas = list(self._tres)
         self._opciones += self._botones_musica()
         if not self._tres:
             return "No encontré canciones comprobadas ahora mismo. Dime una (nombre o link de YouTube) o sigue sin música."
         n = len(self._tres)
         lista = "\n".join(f"{i}. «{c['titulo']}» de {c['artista']} ({c['grupo']}): {c['por_que']}"
                           for i, c in enumerate(self._tres, 1))
-        return (f"Para la música, {'esta le va' if n == 1 else f'estas {n} le van'} a este video:\n{lista}\n"
-                "Escúchalas y dime cuál uso.")
+        que = "Algo latino para este video" if latino else f"Para la música, algo de {genero}" if genero else \
+            f"Para la música, {'esta le va' if n == 1 else f'estas {n} le van'} a este video"
+        return f"{que}:\n{lista}\nEscúchalas en YouTube y dime cuál uso."
 
     @staticmethod
     def _botones_musica():
         return [{"texto": "✍️ Otra (dime cuál)", "valor": "Otra canción, dime cuál", "accion": None},
                 {"texto": "🔇 Sin música", "valor": "Sin música", "accion": None},
-                {"texto": "🎲 Otras 3", "valor": "Otras 3 canciones", "accion": None}]
+                {"texto": "🎲 Otras 3", "valor": "Otras 3 canciones", "accion": None},
+                {"texto": "🎶 Algo latino", "valor": "Algo latino", "accion": None}]
 
     def _cancion_elegida(self, texto):
         """«Usar la recomendada <id>» (botón) o «usa la 2» / «la segunda» (escrito) -> la canción, o None."""
@@ -1797,26 +1823,30 @@ class AgenteEditor:
         return None
 
     def escuchar(self, id_):
-        """El trozo que usaría de una recomendada -> {"ruta", "titulo", "artista", "etiqueta"} (0 peticiones)."""
+        """▶️ Escuchar una recomendada: su link de YouTube cerca del estribillo. No descarga nada (0 peticiones)."""
         from tools import recomendar_musica as RM
         c = self._canciones.get(id_)
         if c is None:
             raise ErrorEdicion("ya no tengo esa canción a mano; pídeme otras 3")
-        return {**RM.fragmento(c, self._estado), "titulo": c["titulo"], "artista": c["artista"]}
+        return {**RM.enlace_escuchar(c), "titulo": c["titulo"], "artista": c["artista"]}
 
-    def _bajar_para_edit(self, url, titulo=None, canal=None, ficha=None):
+    def _bajar_para_edit(self, url, titulo=None, canal=None, ficha=None, dur=None):
         """Baja la canción a musica/, la deja como LA canción del edit y la guarda en tus preferencias."""
         from tools import musica_youtube as MY
         from tools import preferencias as PF
-        from tools import recomendar_musica as RM
-        self._eligio_musica = True
-        RM.pasar_a_musica(MY.buscar_link(url) or url)
-        r = self.ejecutar("bajar_musica", {"url": url, "titulo": titulo, "canal": canal})
+        url = MY.buscar_link(url) or url
+        if not ficha:
+            d = MY.datos(url) or {}                       # título y artista de verdad (para recordarla y responder)
+            ficha = {"id": MY._id(url), "titulo": titulo or d.get("titulo"),
+                     "artista": d.get("artista") or canal or d.get("canal") or ""}
+            dur = dur or d.get("dur")
+        r = self.ejecutar("bajar_musica", {"url": url, "titulo": titulo, "canal": canal, "dur": dur or ficha.get("dur")})
         if not r["ok"]:
             return False
+        ficha = dict(ficha, titulo=ficha.get("titulo") or _nombre_cancion(r["ruta"]))
+        self._fichas[r["ruta"]] = {k: ficha[k] for k in ("titulo", "artista", "genero", "por_que") if ficha.get(k)}
         self.adjuntos = [a for a in self.adjuntos if a != r["ruta"]] + [r["ruta"]]
-        PF.musica_elegida(ficha or {"id": MY._id(MY.buscar_link(url) or url),
-                                    "titulo": titulo or _nombre_cancion(r["ruta"]), "artista": canal or ""})
+        PF.musica_elegida(ficha)
         return True
 
     def _id_cancion_proyecto(self):
@@ -2317,12 +2347,18 @@ class AgenteEditor:
 
     # ------------------------------------------------------------------ flujo de un pedido
     def responder(self, texto, archivos=()):
+        from tools import preguntas as PR
+        if PR.es_pregunta(texto, solo_con_signo=self._espera_cancion) and not self._es_boton(_n(texto)):
+            r = PR.Respondedor(self).responder(texto, archivos)        # una pregunta NUNCA cambia el proyecto
+            if r is not None:
+                return r
         self._turno, self._video_turno, self.peticiones = [], None, []
         self.revision, self.notas, self._pedido = None, [], texto
         self._hechos, self._inicio_revision, self._opciones = [], None, []
         self._tres = []
         nuevos = [str(Path(a).resolve()) for a in (archivos or []) if Path(a).is_file()]
-        videos_nuevos = [a for a in nuevos if a.lower().endswith(EXT_VIDEO)]
+        videos_nuevos = [a for a in nuevos if a.lower().endswith(EXT_VIDEO)] or self._por_editar
+        self._por_editar = []
         for a in nuevos:
             if a not in self.adjuntos:
                 self.adjuntos.append(a)
@@ -2335,6 +2371,7 @@ class AgenteEditor:
         try:
             # canción desde un link de YouTube: se baja SOLO el audio de ese video a musica/ y se usa
             from tools import musica_youtube as MY
+            from tools import recomendar_musica as RM
             link = MY.buscar_link(texto)
             cancion_nueva = any(a.lower().endswith(EXT_AUDIO) for a in nuevos)
             if videos_nuevos and not cancion_nueva and self.proyecto is not None:
@@ -2346,8 +2383,15 @@ class AgenteEditor:
             otras3 = bool(re.match(r"^\W*(dame |quiero )?otras (3|tres)\b", x))
             sin_musica = bool(re.search(r"\bsin (musica|cancion)\b", x))
             otra = bool(re.match(r"^\W*(prefiero |quiero )?otra( cancion| musica)?( dime cual)?\W*$", x))
+            genero = RM.genero_pedido(texto) if not (videos_nuevos or elegida or link or cancion_nueva) else None
+            if genero and not (self._pendiente or self.proyecto is not None):
+                genero = None
             dicha = None
-            if link:
+            if cancion_nueva:
+                link = elegida = None                 # mandaste tu propio audio: se usa ese y no se baja nada
+            elif genero:
+                self._espera_cancion = False
+            elif link:
                 cancion_nueva = self._bajar_para_edit(link) or cancion_nueva
             elif elegida:
                 cancion_nueva = self._bajar_para_edit(elegida["url"], elegida["titulo"], elegida["artista"], elegida)
@@ -2368,6 +2412,8 @@ class AgenteEditor:
             elif otra and (self._pendiente or self.proyecto is not None):
                 self._espera_cancion = True
                 pregunta = "¿Qué canción uso? Dime el nombre (artista y canción) o pega el link de YouTube."
+            elif genero:
+                pregunta = self._recomendar_tres(genero=genero) if self._rec else self._otra_musica(genero)
             elif otras3 and (self._pendiente or self.proyecto is not None):
                 pregunta = self._recomendar_tres() if self._rec else self._otra_musica()
             elif self._pendiente and not videos_nuevos and (duda_cancion or pidio_cancion and not cancion_nueva):
@@ -2462,7 +2508,7 @@ class AgenteEditor:
         e = r["elegida"]
         # la que dijo se usa sin preguntar; solo se pregunta si lo que hay en YouTube casi no se parece
         if r["segura"] or MY._cubre(consulta, f"{e['titulo']} {e['canal']}") >= 0.6:
-            return self._bajar_para_edit(e["url"], e["titulo"], e["canal"]), None
+            return self._bajar_para_edit(e["url"], e["titulo"], e["canal"], dur=e["dur"]), None
         self._opciones = [{"texto": f"🎵 {_corto(o['titulo'], 38)} · {_corto(o['canal'], 20)} ({MY.mmss(o['dur'])})",
                            "valor": f"Usa {o['url']}", "accion": None} for o in r["opciones"]]
         return False, (f"No estoy segura de cuál es «{consulta}». Encontré estas en YouTube: ¿cuál uso?")
@@ -2476,11 +2522,30 @@ class AgenteEditor:
     def _es_rafaga(self, id_):
         return self._grupo(id_) == "rafaga"
 
-    def _cambiar_cancion(self):
+    def _otra_parte(self):
+        """«Usa otra parte de la canción»: el siguiente mejor clímax de la MISMA canción. 0 peticiones."""
+        pista = self._p().pistas["musica"]
+        if not pista:
+            return "Este edit no tiene música."
+        vieja = dict(pista[0])
+        usados = list(vieja.get("climax_usados") or []) + ([vieja["climax"]] if vieja.get("climax") else [])
+        self._fichas.setdefault(vieja["ruta"], {k: vieja[k] for k in ("titulo", "artista", "genero", "por_que")
+                                                if vieja.get(k)})
+        n = len(self._p()._historial)
+        self._cambiar_cancion(vieja["ruta"], usados)
+        if not self._p().pistas["musica"]:               # no hay otra parte: se deja la que estaba
+            while len(self._p()._historial) > n:
+                self._p().deshacer()
+            return "Dejé la parte que ya tenía."
+        self._p().pistas["musica"][0]["climax_usados"] = usados
+        self._p().guardar()
+        return ""
+
+    def _cambiar_cancion(self, cancion=None, evitar=()):
         """Nueva canción para el edit que ya existe: se cambia la música (mejor tramo + clímax), se rehacen los
         golpes al ritmo y se arma el preview. 0 peticiones a la IA."""
         p = self._p()
-        cancion = next((x for x in reversed(self.adjuntos) if x.lower().endswith(EXT_AUDIO)), None)
+        cancion = cancion or next((x for x in reversed(self.adjuntos) if x.lower().endswith(EXT_AUDIO)), None)
         if not cancion:
             return "No encontré la canción."
         from tools import preferencias as PF
@@ -2490,7 +2555,7 @@ class AgenteEditor:
         vol = p.pistas["musica"][0]["volumen"] if p.pistas["musica"] else 0.8
         if p.pistas["musica"]:
             self.ejecutar("poner_musica", {"quitar": True})
-        args = {"archivo": cancion, "volumen": vol}
+        args = {"archivo": cancion, "volumen": vol, "evitar": list(evitar) or None}
         rafaga = [a for c, a, _b in p.posiciones() if c.get("grupo") == "rafaga"]
         if rafaga:                                  # el clímax de la canción nueva cae en la ráfaga que ya hay
             args["alinear_drop_a_segundo"] = round(min(rafaga), 3)
@@ -2520,6 +2585,7 @@ class AgenteEditor:
         (r"^\W*texto feo\W*$", "texto_feo"),
         (r"^\W*colores( mas (vivos|apagados|calidos|frios))?\W*$", "colores"),
         (r"^\W*cambia la cancion del edit\W*$", "otra_musica"),
+        (r"^\W*(usa|usar|pon|prueba( con)?) otra parte( de la (cancion|musica))?\W*$", "otra_parte"),
         (r"\b(render final|haz el render|renderiza|exporta|me gusta haz|calidad completa|version final)\b", "render"),
         (r"\b(deshaz|deshacer|deshace|vuelve como estaba|como estaba antes)\b", "deshacer"),
         (r"\b(revisa|revisalo|revisate)\b", "revisar"),
@@ -2558,6 +2624,9 @@ class AgenteEditor:
             return True
         if accion == "otra_musica":
             self._respuesta_local = self._otra_musica()
+            return True
+        if accion == "otra_parte":
+            self._respuesta_local = self._otra_parte()
             return True
         if accion == "render":
             from tools import preferencias as PF
@@ -2967,6 +3036,7 @@ class AgenteEditor:
                + (f" · {len(rechazadas)} intento(s) rechazado(s) sin respuesta" if rechazadas else "")
                + f"\n🔋 Gratis hoy: {cuotas.resumen(CB.modelos())}")
         lineas.append(pie)
+        self._registrar(hecho_txt, fallos)
         opciones = list(self._opciones)
         momentos, video_b = [], None
         if self._video_turno and _es_preview(self._video_turno) and self.proyecto is not None:
@@ -2986,9 +3056,23 @@ class AgenteEditor:
                     lineas.insert(-1, "Estos son los momentos que elegí: toca uno para quitarlo o cambiarlo.")
             except Exception as e:  # noqa: BLE001  (las miniaturas no pueden tumbar la respuesta)
                 _log(f"miniaturas: {e}")
+        self._ultimas_opciones = opciones
         return {"texto": "\n\n".join(lineas), "voz": voz, "video": self._video_turno, "opciones": opciones,
                 "fallos": fallos, "peticiones": hechas, "cerebro": self.cerebro, "momentos": momentos,
                 "video_b": video_b, "canciones": list(self._tres)}
+
+    def _registrar(self, hecho, fallos):
+        """Lo que se hizo y lo que falló en este turno, guardado en el proyecto: de ahí salen las respuestas a
+        «¿qué falló?», «¿por qué no salió la letra?» o «¿qué cambiaste?»."""
+        if self.proyecto is None or not (hecho or fallos):
+            return
+        rv = self.revision or {}
+        d = self.proyecto.d
+        d["registro"] = (d.get("registro") or [])[-11:] + [{
+            "cuando": time.strftime("%Y-%m-%d %H:%M"), "pedido": self._pedido[:200], "hecho": hecho,
+            "fallos": [[n, str(e)[:300]] for n, e in fallos], "notas": list(self.notas),
+            "revision": {k: rv[k] for k in ("nota", "resumen", "no_hecha") if rv.get(k) is not None}}]
+        self.proyecto.guardar()
 
     def _fallos_sin_resolver(self):
         """TODOS los errores del turno (sin repetir): en un plan por lotes, que un efecto salga bien no borra que
@@ -3392,6 +3476,29 @@ def _cancion_en(t):
             if q and not any(w in " " + _n(q) + " " for w in PALABRAS_EDICION) and len(q.split()) <= 8:
                 return q
     return None
+
+
+def _arreglar_tiempos(mapa):
+    """La IA a veces escribe 3:04 como 304. Si los momentos caen fuera del video y leídos como minutos y segundos sí
+    caben, se corrigen todos; lo que ni así quepa, se quita (no existe en el video)."""
+    dur = float(mapa.get("duracion") or 0)
+    moms = mapa.get("momentos") or []
+    if dur <= 0 or not any(float(m["inicio"]) >= dur for m in moms):
+        return mapa
+    tiempos = [float(m[k]) for m in moms for k in ("inicio", "fin")]
+
+    def bien(t):
+        return t // 100 * 60 + t % 100 if t >= 100 else t
+    if all(t % 100 < 60 and bien(t) <= dur + 3 for t in tiempos if t >= 100):
+        for m in moms:
+            m["inicio"], m["fin"] = bien(float(m["inicio"])), min(dur, bien(float(m["fin"])))
+        if mapa.get("mejor_gancho") is not None:
+            mapa["mejor_gancho"] = bien(float(mapa["mejor_gancho"]))
+        mapa["aburrido"] = [[bien(float(a[0])), bien(float(a[1])), *a[2:]] for a in mapa.get("aburrido") or []]
+    mapa["momentos"] = [m for m in moms if float(m["inicio"]) < dur]
+    if float(mapa.get("mejor_gancho") or 0) >= dur:
+        mapa["mejor_gancho"] = 0
+    return mapa
 
 
 def _nombre_cancion(ruta):

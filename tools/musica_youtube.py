@@ -4,6 +4,8 @@ MÚSICA DESDE UN LINK DE YOUTUBE: baja SOLO el audio de ESE video (nunca la play
     from tools import musica_youtube as MY
     url = MY.buscar_link("hazlo con esta https://www.youtube.com/watch?v=40tAl1zM5JM&list=RD…&start_radio=1")
     ruta = MY.bajar_audio(url)            # musica/<título> [40tAl1zM5JM].mp3   (si ya estaba, no se vuelve a bajar)
+    ruta = MY.bajar_mejor_parte(url)      # un mix de 1 h: en musica/ queda solo su mejor trozo de 4 min
+    MY.datos(url)                         # título, canal, duración y lo más repetido, SIN descargar nada
 
 Usa el mismo yt-dlp que clipping/ (con sus intentos por cliente, Deno y cookies del navegador).
 """
@@ -41,7 +43,7 @@ def ya_bajada(url, carpeta=None):
     return next((p for e in ("mp3", "m4a") for p in carpeta.glob(f"*[[]{vid}[]].{e}")), None)
 
 
-def bajar_audio(url, progreso=None, timeout=900, carpeta=None, mp3=True, vigente=lambda: True):
+def bajar_audio(url, progreso=None, timeout=900, carpeta=None, mp3=True):
     """-> Path del mp3 en musica/ (o en `carpeta`; mp3=False deja el m4a original, sin
     esperar la conversión). Lanza RuntimeError con un mensaje claro si no se pudo."""
     url = buscar_link(url) or url
@@ -56,8 +58,6 @@ def bajar_audio(url, progreso=None, timeout=900, carpeta=None, mp3=True, vigente
     convertir = ["-x", "--audio-format", "mp3" if mp3 else "m4a", "--audio-quality", "2"]
     errores = []
     for cliente, nav in D._intentos(url):
-        if not vigente():                       # ya no hace falta (p. ej. eligió otra): no seguir reintentando
-            raise RuntimeError("descarga cancelada")
         args = [sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-playlist", "--no-color",
                 "-f", "bestaudio[ext=m4a]/bestaudio/best", *convertir,
                 "--remote-components", "ejs:github", "--restrict-filenames", "--no-overwrites",
@@ -85,6 +85,126 @@ def bajar_audio(url, progreso=None, timeout=900, carpeta=None, mp3=True, vigente
     raise RuntimeError("no pude bajar el audio de YouTube: " + D.mensaje_error(D._elegir_error(errores)))
 
 
+# ----------------------------------------------------------------------------- datos sin descargar y mixes largos
+LARGO_MIX = 600                         # de aquí para arriba es un mix: se usa solo su mejor trozo
+MAX_MIX = 3900                          # hasta ~1 h
+CARPETA_MIX = RAIZ / "edicion_cache" / "mixes"
+_DATOS = {}
+
+
+def datos(url, espera=12.0):
+    """Los datos de un video SIN descargar nada: {"titulo", "canal", "artista", "dur", "heatmap"} o None."""
+    vid = _id(buscar_link(url) or url)
+    if vid in _DATOS:
+        return _DATOS[vid]
+    import threading
+    out = {}
+
+    def pedir():
+        from clipping import descargas as D
+        for cliente, nav in D._intentos("https://www.youtube.com/"):
+            if nav:                                  # solo datos públicos: no hacen falta las cookies
+                break
+            try:
+                with D._yt().YoutubeDL(dict(D._base(cliente, None), skip_download=True)) as y:
+                    i = y.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False, process=False)
+            except Exception:  # noqa: BLE001
+                continue
+            if i and i.get("title"):
+                out.update(titulo=i["title"], canal=i.get("channel") or i.get("uploader") or "", dur=i.get("duration"),
+                           artista=i.get("artist") or ", ".join(i.get("artists") or []),
+                           heatmap=i.get("heatmap") or [])
+                if out["heatmap"]:
+                    break
+    h = threading.Thread(target=pedir, daemon=True)
+    h.start()
+    h.join(espera)
+    if out:
+        _DATOS[vid] = dict(out)
+    return dict(out) or None
+
+
+def quien_es(url):
+    """Título y canal de un video, al instante (oEmbed público de YouTube) -> {"titulo", "artista"} o {}."""
+    import requests
+    try:
+        r = requests.get("https://www.youtube.com/oembed", params={"url": buscar_link(url) or url, "format": "json"}, timeout=8)
+        d = r.json() if r.ok else {}
+    except (requests.RequestException, ValueError):
+        return {}
+    return {"titulo": d["title"], "artista": re.sub(r" - Topic$|VEVO$", "", d.get("author_name") or "")} if d.get("title") else {}
+
+
+def mejor_segundo(url, dur=None):
+    """Dónde empieza lo bueno, sin bajar la canción -> (segundo, "lo más repetido" | "hacia el estribillo")."""
+    d = datos(url) or {}
+    dur = float(d.get("dur") or dur or 0)
+    # el arranque siempre sale «repetido» (todos empiezan ahí): no cuenta
+    puntos = [h for h in d.get("heatmap") or [] if dur * 0.1 < h["start_time"] < dur * 0.9]
+    if puntos:
+        return max(0, int(max(puntos, key=lambda h: h["value"])["start_time"]) - 2), "lo más repetido"
+    return int(dur * 0.3), "hacia el estribillo"
+
+
+def _mejor_ventana(ruta, largo, heatmap=()):
+    """Segundo donde empieza el trozo con más fuerza de un mix (volumen por segundo y, si hay, lo más repetido)."""
+    import imageio_ffmpeg
+    import numpy as np
+    sr = 8000
+    p = subprocess.Popen([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", str(ruta), "-vn", "-ac", "1", "-ar",
+                          str(sr), "-f", "s16le", "-"], stdout=subprocess.PIPE)
+    vol = []
+    while True:                                      # de segundo en segundo: 1 h no llena la memoria
+        b = p.stdout.read(sr * 2)
+        if len(b) < sr * 2:
+            break
+        x = np.frombuffer(b, np.int16).astype(np.float32) / 32768
+        vol.append(10 * np.log10(float((x ** 2).mean()) + 1e-9))
+    p.wait()
+    v = np.maximum(np.asarray(vol), -40.0)
+    if len(v) <= largo:
+        return 0
+    z = (v - v.mean()) / (v.std() + 1e-6)
+    if heatmap:
+        h = np.interp(np.arange(len(v)), [x["start_time"] for x in heatmap], [x["value"] for x in heatmap])
+        z = z + 1.5 * (h - h.mean()) / (h.std() + 1e-6)
+    cs = np.concatenate([[0.0], np.cumsum(z)])
+    nota = (cs[largo:] - cs[:-largo]) / largo
+    borde = min(int(len(v) * 0.05), max(0, (len(nota) - 1) // 2))         # ni la intro ni la despedida del mix
+    return borde + int(np.argmax(nota[borde:len(nota) - borde]))
+
+
+def bajar_mejor_parte(url, progreso=None, dur=None, largo=240):
+    """Como bajar_audio, pero de un mix largo deja en musica/ solo su mejor trozo:
+    «<título> (desde 12m30s) [id].mp3». El mix entero no se guarda."""
+    url = buscar_link(url) or url
+    hecho = ya_bajada(url)
+    if hecho:
+        return hecho
+    d = datos(url) if not dur or dur > LARGO_MIX else {}
+    dur = float((d or {}).get("dur") or dur or 0)
+    if dur > MAX_MIX:
+        raise RuntimeError(f"ese video dura {dur / 3600:.1f} h; uso mixes de hasta 1 hora")
+    if dur <= LARGO_MIX:
+        return bajar_audio(url, progreso)
+    if progreso:
+        progreso(f"Es un mix de {dur / 60:.0f} min: lo bajo y busco su mejor tramo…")
+    entera = bajar_audio(url, progreso, carpeta=CARPETA_MIX, mp3=False)
+    try:
+        import imageio_ffmpeg
+        ini = _mejor_ventana(entera, largo, (d or {}).get("heatmap") or ())
+        nombre = re.sub(r"\s*\[[^\]]*\]$", "", entera.stem)
+        CARPETA.mkdir(parents=True, exist_ok=True)
+        destino = CARPETA / f"{nombre} (desde {ini // 60}m{ini % 60:02d}s) [{_id(url)}].mp3"
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-y", "-ss", str(ini), "-t", str(largo), "-i",
+                        str(entera), "-vn", "-q:a", "2", str(destino)], check=True, capture_output=True, timeout=300)
+    except subprocess.SubprocessError as e:
+        raise RuntimeError(f"no pude recortar el mix ({e.__class__.__name__})") from e
+    finally:
+        entera.unlink(missing_ok=True)
+    return destino
+
+
 # ----------------------------------------------------------------------------- buscar por nombre (sin link)
 import difflib  # noqa: E402
 import unicodedata  # noqa: E402
@@ -94,6 +214,11 @@ MALAS = ("cover", "live", "en vivo", "en directo", "concierto", "karaoke", "remi
          "nightcore", "hour", "hours", "hora", "horas", "loop", "8d", "bass boosted", "reverb", "tutorial",
          "reaction", "reaccion", "instrumental", "acapella", "a cappella", "piano version", "guitar", "mashup",
          "extended", "edit audio", "tiktok version", "letra y traduccion")
+# si se pide un mix, un remix, un funk, un slowed… esas mismas palabras dejan de ser un defecto
+VARIANTE = re.compile(r"\b(mix|megamix|remix|funk|montagem|slowed|sped up|speed up|mashup|enganchad[oa]s?|nightcore|"
+                      r"reverb)\b")
+DE_VARIANTE = {"remix", "slowed", "sped up", "speed up", "nightcore", "reverb", "mashup", "extended", "bass boosted",
+               "edit audio", "tiktok version", "hour", "hours", "hora", "horas"}
 VACIAS = {"de", "la", "el", "los", "las", "y", "the", "a", "of", "by", "con", "official", "audio", "song", "cancion"}
 
 
@@ -143,17 +268,26 @@ def _cubre(pedido, texto):
     return ok / len(ps)
 
 
-def puntuar(r, pedido):
-    """-> (puntaje, motivo_descarte o None, cobertura)."""
+def es_variante(texto):
+    """¿Se pide un mix / remix / funk / slowed / sped up… (y no la grabación original)?"""
+    return bool(VARIANTE.search(_n(texto)))
+
+
+def puntuar(r, pedido, variante=None):
+    """-> (puntaje, motivo_descarte o None, cobertura). variante=True acepta remixes, slowed y mixes de hasta ~1 h."""
     t, c = _n(r["titulo"]), _n(r["canal"])
     pide = _n(pedido)
+    variante = es_variante(pedido) if variante is None else variante
     for m in MALAS:
+        if variante and m in DE_VARIANTE:
+            continue
         if re.search(rf"\b{m}\b", t) and not re.search(rf"\b{m}\b", pide):
             return -99, m, 0.0
     d = r.get("dur")
     largas = re.search(r"\b(hora|hour|extended|loop)\b", pide)
-    if d and (d > 600 or d < 60) and not largas:
-        return -99, "dura " + (f"{d // 60} min" if d > 600 else f"{d} s"), 0.0
+    maximo = MAX_MIX if variante else LARGO_MIX
+    if d and (d > maximo or d < 60) and not largas:
+        return -99, "dura " + (f"{d // 60:.0f} min" if d > maximo else f"{d:.0f} s"), 0.0
     cob = _cubre(pedido, r["titulo"] + " " + r["canal"])
     p = 10 * cob
     if "official audio" in t or "audio oficial" in t:
@@ -166,6 +300,8 @@ def puntuar(r, pedido):
         p += 2
     if "lyrics" in t or "letra" in t:
         p -= 1
+    if d and d > LARGO_MIX and not re.search(r"\b(mega)?mix\b", pide):
+        p -= 4                                          # la misma canción repetida 1 hora: mejor la normal
     return p, None, cob
 
 

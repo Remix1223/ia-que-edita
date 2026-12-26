@@ -185,6 +185,8 @@ class Proyecto:
         if not self._historial:
             raise ErrorEdicion("no hay nada que deshacer")
         descripcion, antes = self._historial.pop()
+        if self.d.get("registro"):                    # lo que se hizo y falló no se olvida al deshacer
+            antes["registro"] = self.d["registro"]
         self.d = antes
         self.guardar()
         return descripcion

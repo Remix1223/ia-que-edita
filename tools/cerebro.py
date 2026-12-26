@@ -84,7 +84,7 @@ def _json_de(texto):
 
 
 # ----------------------------------------------------------------------------- Gemini
-def _gemini(modelo, sistema, usuario, max_tokens, video_parte):
+def _gemini(modelo, sistema, usuario, max_tokens, video_parte, espera=300):
     partes = ([video_parte] if video_parte else []) + [{"text": usuario}]
     cuerpo = {"systemInstruction": {"parts": [{"text": sistema}]},
               "contents": [{"role": "user", "parts": partes}],
@@ -93,7 +93,7 @@ def _gemini(modelo, sistema, usuario, max_tokens, video_parte):
     clave = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     try:
         r = requests.post(f"{GEMINI_BASE}/v1beta/models/{modelo}:generateContent",
-                          headers={"x-goog-api-key": clave}, json=cuerpo, timeout=300)
+                          headers={"x-goog-api-key": clave}, json=cuerpo, timeout=espera)
     except requests.RequestException as e:
         raise _Falla(f"sin conexión ({e.__class__.__name__})", True, 5) from None
     if r.status_code == 429:
@@ -119,7 +119,7 @@ def _gemini(modelo, sistema, usuario, max_tokens, video_parte):
 
 
 # ----------------------------------------------------------------------------- Groq
-def _groq(modelo, sistema, usuario, max_tokens):
+def _groq(modelo, sistema, usuario, max_tokens, espera=None):
     from groq import Groq
     necesita = tokens_estimados(sistema, usuario) + max_tokens
     if necesita > TPM_GROQ - 300:
@@ -127,7 +127,7 @@ def _groq(modelo, sistema, usuario, max_tokens):
     extra = {"reasoning_effort": "low"} if "gpt-oss" in modelo else {}
     if "qwen" in modelo:
         extra = {"reasoning_format": "hidden"}
-    cli = Groq(api_key=os.getenv("GROQ_API_KEY"))
+    cli = Groq(api_key=os.getenv("GROQ_API_KEY"), **({"timeout": espera, "max_retries": 0} if espera else {}))
     try:
         raw = cli.chat.completions.with_raw_response.create(
             model=modelo, messages=[{"role": "system", "content": sistema}, {"role": "user", "content": usuario}],
@@ -159,10 +159,14 @@ def _groq(modelo, sistema, usuario, max_tokens):
 
 # ----------------------------------------------------------------------------- rotación
 def pedir_json(sistema, usuario, max_tokens=2500, video=None, on_estado=None, registro=None, imagen=None,
-               una_respuesta=False, lista_en=None):
+               una_respuesta=False, lista_en=None, prisa=None, ligero=False,
+               rescatar=None):
     """-> (dict, nombre_legible). video = ruta de un mp4; imagen = bytes de un JPEG (p. ej. una hoja de
     miniaturas). Video e imagen solo los pueden ver los modelos Gemini.
     una_respuesta = si el modelo contesta algo que no es JSON no se gasta otra petición en el siguiente.
+    prisa = segundos que se espera a cada modelo; si está saturado se pasa al siguiente sin reintentar.
+    ligero = empieza por los modelos rápidos (Flash-Lite) y deja los de poca cuota para los edits.
+    rescatar = función(texto) -> dict o None: saca lo útil de un JSON con una llave de más o de menos.
     lista_en = clave donde se mete la respuesta si el modelo devolvió la lista suelta en vez del objeto.
     registro = lista donde se anota cada petición hecha [(modelo, ok, motivo)]."""
     errores = []
@@ -172,6 +176,8 @@ def pedir_json(sistema, usuario, max_tokens=2500, video=None, on_estado=None, re
         video_parte = {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(imagen).decode()}}
     ve = bool(video or imagen)
     candidatos = [m for m in modelos() if (m.startswith("gemini") or not ve)]
+    if ligero:
+        candidatos.sort(key=lambda m: not (m.startswith("gemini") and "lite" in m))
     if not candidatos:
         if ve:
             raise SinCuota("solo los modelos Gemini pueden ver imágenes o video y ninguno está configurado "
@@ -190,12 +196,14 @@ def pedir_json(sistema, usuario, max_tokens=2500, video=None, on_estado=None, re
             intentos += 1
             try:
                 if m.startswith("gemini"):
-                    texto, version = _gemini(m, sistema, usuario, max_tokens, video_parte)
+                    texto, version = _gemini(m, sistema, usuario, max_tokens, video_parte, prisa or 300)
                 else:
-                    texto, version = _groq(m, sistema, usuario, max_tokens)
+                    texto, version = _groq(m, sistema, usuario, max_tokens, prisa)
                 d = _json_de(texto)
                 if lista_en and isinstance(d, list):
                     d = {lista_en: d}
+                if not isinstance(d, dict) and rescatar:
+                    d = rescatar(texto)
                 if not isinstance(d, dict):
                     if registro is not None:
                         registro.append((m, False, "JSON inválido"))
@@ -208,7 +216,7 @@ def pedir_json(sistema, usuario, max_tokens=2500, video=None, on_estado=None, re
             except _Falla as f:
                 if registro is not None and "JSON" not in str(f):
                     registro.append((m, False, str(f)))
-                reintentable = not f.siguiente
+                reintentable = not f.siguiente and not prisa
                 if reintentable and intentos <= len(ESPERAS_503):
                     espera = max(f.espera, ESPERAS_503[intentos - 1])
                     if on_estado:

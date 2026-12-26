@@ -10,10 +10,13 @@ Archivo: luna_preferencias.json junto a main.py (en .gitignore: es tuyo, no se s
 - ritmo: multiplica el largo de los planos (1 = como tu referencia; >1 más lento, <1 más rápido).
 - sat / calido: corrimiento del color sobre la LUT del estilo (lo que elegiste en «🎨 Colores»).
 - texto: el estilo de texto que elegiste en «🔤 Texto feo».
-- _musica: canciones usadas (con género y si te gustaron), géneros que eliges y las que ya te enseñó.
+- _musica: canciones usadas (con género y si te gustaron), géneros que eliges, las que ya te enseñó y referencias
+  (videos o canciones que dijiste que te gustan, para afinar las recomendaciones).
 - ab: cuántas veces elegiste la versión más rápida o la más calmada.
 """
 import json
+import re
+import unicodedata
 from pathlib import Path
 
 ARCHIVO = Path(__file__).resolve().parent.parent / "luna_preferencias.json"
@@ -72,9 +75,34 @@ def contar(estilo, clave, sub=None):
 
 
 # ----------------------------------------------------------------------------- música
+FAMILIAS = (("bachata", r"bachat"), ("funk", r"\bfunk|montagem|automotivo|mandel"), ("phonk", r"phonk"),
+            ("reggaetón", r"reg+a?eton|regueton|perreo"), ("dembow", r"dembow"), ("cumbia", r"cumbia"),
+            ("salsa y merengue", r"salsa|merengue"), ("corridos", r"corrido"), ("trap latino", r"trap lat|latin trap"),
+            ("trap", r"\btrap|hip ?hop|\brap\b|drill"), ("lo-fi", r"lo ?fi|chill"), ("humor", r"meme|humor|comed"),
+            ("orquestal", r"orquest|epic|trailer|cinemat|instrumental|piano|neoclas"), ("rock", r"rock|metal|punk"),
+            ("indie", r"indie|folk"), ("balada", r"balada|ballad"),
+            ("electrónica", r"electr|house|synth|techno|wave|dubstep|edm|dance"), ("pop", r"pop|soul|r b\b|disco"))
+LATINAS = {"bachata", "funk", "reggaetón", "dembow", "cumbia", "salsa y merengue", "corridos", "trap latino"}
+
+
+def familia(genero):
+    """«bachata remix» -> «bachata», «funk brasileño» -> «funk»… (lo que se cuenta y se compara). "" si no se sabe."""
+    x = unicodedata.normalize("NFD", str(genero or "").lower())
+    x = re.sub(r"[^a-z0-9 ]", " ", "".join(c for c in x if unicodedata.category(c) != "Mn"))
+    return next((f for f, p in FAMILIAS if re.search(p, x)), "")
+
+
 def musica():
-    """-> {"usadas": [{"id", "titulo", "artista", "genero", "grupo", "gusto"}], "generos": {genero: veces}, "mostradas"}"""
-    return {"usadas": [], "generos": {}, "mostradas": [], **(_leer().get("_musica") or {})}
+    """-> {"usadas": [{"id", "titulo", "artista", "genero", "grupo", "gusto"}], "generos": {familia: veces},
+    "mostradas", "referencias": [{"id", "titulo", "generos", "nota"}]}"""
+    return {"usadas": [], "generos": {}, "mostradas": [], "referencias": [], **(_leer().get("_musica") or {})}
+
+
+def musica_referencia(ficha):
+    """Algo que dijiste que te gusta (un video o una canción de ejemplo): afina lo que se te recomienda."""
+    m = musica()
+    m["referencias"] = [r for r in m["referencias"] if r.get("id") != ficha.get("id")][-7:] + [ficha]
+    _guardar_musica(m)
 
 
 def _guardar_musica(m):
@@ -92,8 +120,10 @@ def musica_elegida(c):
     m = musica()
     antes = next((u for u in m["usadas"] if u.get("id") and u["id"] == c.get("id")), {})
     m["usadas"] = [u for u in m["usadas"] if u is not antes][-39:] + [dict(_ficha(c), gusto=antes.get("gusto", 0))]
-    if c.get("genero"):
-        m["generos"][c["genero"]] = m["generos"].get(c["genero"], 0) + 1
+    # una que dijiste tú no trae género: se mira si el título lo dice («Imitadora Funk», «Bachata Mix»)
+    f = familia(c.get("genero")) or c.get("genero") or familia(f"{c.get('titulo')} {c.get('artista') or ''}")
+    if f:
+        m["generos"][f] = m["generos"].get(f, 0) + 1
     _guardar_musica(m)
 
 

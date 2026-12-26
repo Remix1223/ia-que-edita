@@ -745,7 +745,7 @@ class HiloMusica(QThread):
 
 
 class HiloEscuchar(QThread):
-    """Baja y recorta el trozo de una canción recomendada sin congelar la ventana."""
+    """Busca en YouTube dónde está lo mejor de una canción recomendada sin congelar la ventana (no baja nada)."""
     listo = Signal(dict)
     fallo = Signal(str)
 
@@ -821,7 +821,7 @@ class Ventana(QWidget):
         # --- música
         self.musica = None
         self.lista_musica, self.idx_musica = [], -1
-        self._escuchando = False                         # preparando el trozo de una recomendada
+        self._escuchando = False                         # abriendo una recomendada en YouTube
         self.vol_musica = float(self.ajustes.get("volumen_musica", 0.6))
         self._fade = None
         if QMediaPlayer is not None:
@@ -1230,22 +1230,18 @@ class Ventana(QWidget):
         self.enviar(op["texto"], archivos, valor=op.get("valor") or None)
 
     def _escuchar(self, op):
-        """▶️ Escuchar una recomendada (si ya está sonando esa, la para)."""
-        actual = self.lista_musica[self.idx_musica] if self.lista_musica and self.idx_musica >= 0 else {}
-        if actual.get("id") == op["valor"]:
-            self._musica_parar()
-            return
+        """▶️ Escuchar una recomendada: se abre en YouTube, en tu navegador, cerca del estribillo."""
         if self._escuchando or (self.hilo and self.hilo.isRunning()):
             return
         self._escuchando = True
-        self._ocupado(True, "Preparando el trozo de la canción…")
+        self._ocupado(True, "Abriendo la canción en YouTube…")
         hilo = HiloEscuchar(self.handler, op["valor"])
         hilo.finished.connect(self._fin_escuchar)
 
-        def sonar(r):
-            self.parar_voz()                              # que la voz de Luna no tape la canción
-            self._musica_reproducir([dict(r, id=op["valor"], fragmento=True)])
-        self._lanzar_aux(hilo, sonar)
+        def abrir(r):
+            self._parar_audio()                           # que la voz de Luna no tape la canción
+            QDesktopServices.openUrl(QUrl(r["url"]))
+        self._lanzar_aux(hilo, abrir)
 
     def _fin_escuchar(self):
         self._escuchando = False
@@ -1334,6 +1330,8 @@ class Ventana(QWidget):
             intent = self.handler.intencion_musica(valor or texto, en_flujo=False)
             if intent and intent["accion"] in ("reproducir", "siguiente") and self.handler.espera_cancion():
                 intent = None                             # «pon X» mientras Luna pregunta la música del edit
+            if intent and not ocupada and self.handler.es_pregunta(valor or texto):
+                intent = None                             # «¿por qué corta ahí la canción?»: se responde
             if intent:
                 self._agregar(Burbuja(texto, True, self._ancho_burbuja()))
                 self._lanzar_aux(HiloMusica(self.handler, intent), self._resp_musica)
@@ -1346,8 +1344,6 @@ class Ventana(QWidget):
             self._lanzar_aux(HiloCharla(self.handler, texto), self._resp_charla)
             return
         # 3) Camino normal
-        if self.lista_musica and self.lista_musica[self.idx_musica].get("fragmento"):
-            self._musica_parar()
         self.adjuntos = []
         self._actualiza_adj()
         self._quitar_chips()
@@ -1704,9 +1700,6 @@ class Ventana(QWidget):
 
     def _musica_estado(self, estado):
         if QMediaPlayer is not None and estado == QMediaPlayer.MediaStatus.EndOfMedia:
-            if self.lista_musica and self.lista_musica[self.idx_musica].get("fragmento"):
-                self._musica_parar()                     # el trozo de una recomendada suena una vez
-                return
             self._musica_siguiente(auto=True)
 
     def _slider_volumen(self, v):

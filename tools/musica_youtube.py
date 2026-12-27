@@ -124,6 +124,124 @@ def datos(url, espera=12.0):
     return dict(out) or None
 
 
+_COMPLETO = {}
+
+
+def _se_oye(url, cabeceras=None):
+    """¿YouTube deja leer ese audio? (a veces da la URL y luego responde 403). Pide un trocito, no la canción."""
+    import requests
+    try:
+        with requests.get(url, headers={**(cabeceras or {}), "Range": "bytes=0-1023"}, stream=True, timeout=8) as r:
+            return r.status_code in (200, 206)
+    except requests.RequestException:
+        return False
+
+
+def completo(url, espera=30.0, de_nuevo=False):
+    """Todo de UN video sin descargarlo: {"anio", "stream", "vence", "titulo", "canal", "dur", "heatmap"} o None.
+    stream = la URL del audio para escucharlo en el programa (dura unas horas)."""
+    import threading
+    import time
+    vid = _id(url) or (url if re.fullmatch(ID, str(url)) else None)
+    hecho = _COMPLETO.get(vid)
+    if hecho and hecho["vence"] > time.time() + 300 and not de_nuevo:
+        return hecho
+    out = {}
+
+    def pedir():
+        from clipping import descargas as D
+        vias = sorted(D._intentos("https://www.youtube.com/"), key=lambda v: "visionos" not in (v[0] or ()))   # la que deja oír
+        for cliente, nav in vias:
+            if nav or out.get("tarde"):                  # solo datos públicos: no hacen falta las cookies
+                break
+            try:
+                with D._yt().YoutubeDL(dict(D._base(cliente, None), skip_download=True, socket_timeout=10,
+                                            format="bestaudio[ext=m4a][protocol=https]/bestaudio[protocol=https]/bestaudio/best")) as y:
+                    i = y.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+            except Exception as e:  # noqa: BLE001
+                if D._sin_red(e):
+                    break
+                continue
+            if i and i.get("url"):
+                f = str(i.get("release_year") or i.get("release_date") or i.get("upload_date") or "")[:4]
+                sube = str(i.get("upload_date") or "")[:4]
+                anios = [int(x) for x in (f, sube) if x.isdigit()]
+                v = re.search(r"[?&/]expire[=/](\d+)", i["url"])
+                out.update(anio=min(anios) if anios else None, stream=i["url"], titulo=i.get("title") or "",
+                           vence=int(v.group(1)) if v else time.time() + 3600, canal=i.get("channel") or i.get("uploader") or "",
+                           artista=i.get("artist") or ", ".join(i.get("artists") or []), dur=i.get("duration"),
+                           heatmap=i.get("heatmap") or [])
+                if _se_oye(i["url"]):
+                    break                                # si no se deja oír, se prueba con otro cliente de YouTube
+                out["stream"] = None
+    h = threading.Thread(target=pedir, daemon=True)
+    h.start()
+    h.join(espera)
+    out["tarde"] = h.is_alive()
+    if not out.get("titulo"):
+        return None
+    _COMPLETO[vid] = dict(out)
+    _DATOS.setdefault(vid, {k: out[k] for k in ("titulo", "canal", "artista", "dur", "heatmap")})
+    return _COMPLETO[vid]
+
+
+def anio_de(vid):
+    """De qué año es un video (página pública, ~1 s): el de publicación o, si lo dice, el del lanzamiento. O None."""
+    import requests
+    if (_COMPLETO.get(vid) or {}).get("anio"):
+        return _COMPLETO[vid]["anio"]
+    try:
+        h = requests.get(f"https://www.youtube.com/watch?v={vid}", timeout=10,
+                         headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en"}).text
+    except requests.RequestException:
+        h = ""
+    anios = [int(x) for x in re.findall(r'"(?:publishDate|uploadDate)":"((?:19|20)\d\d)', h)[:2]
+             + re.findall(r"Released on: ((?:19|20)\d\d)", h)[:1]]
+    return min(anios) if anios else (completo(vid) or {}).get("anio")
+
+
+def precargar(ids):
+    """Deja listo el audio de estas canciones para que ▶️ suene al instante (una a una, sin bajar nada)."""
+    import threading
+    threading.Thread(target=lambda: [completo(v) for v in ids], daemon=True).start()
+
+
+def canciones_de_listas(consulta, listas=3, por_lista=40):
+    """Las canciones de las primeras listas públicas de YouTube que salen al buscar eso (solo títulos, nada se baja)
+    -> [{"id", "titulo", "canal", "dur", "vistas", "url"}], intercaladas. RuntimeError si YouTube no responde."""
+    from urllib.parse import quote_plus
+    from clipping import descargas as D
+    yt = D._yt()
+
+    def plano(url, n):
+        errores = []
+        for cliente, nav in list(D._intentos("https://www.youtube.com/"))[:3]:
+            try:
+                with yt.YoutubeDL(dict(D._base(cliente, nav), skip_download=True, extract_flat="in_playlist", playlistend=n,
+                                       noplaylist=False, socket_timeout=15)) as y:
+                    return [e for e in y.extract_info(url, download=False).get("entries") or [] if e]
+            except Exception as e:  # noqa: BLE001
+                errores.append(e)
+                if D._sin_red(e):
+                    break
+        raise RuntimeError("YouTube no respondió: " + D.mensaje_error(D._elegir_error(errores)))
+    cols = []
+    for pl in plano(f"https://www.youtube.com/results?search_query={quote_plus(consulta)}&sp=EgIQAw%3D%3D", listas):
+        try:
+            cols.append(plano(pl["url"], por_lista))
+        except (RuntimeError, KeyError):
+            continue
+    out, vistos = [], set()
+    for k in range(por_lista):
+        for col in cols:
+            e = col[k] if k < len(col) else None
+            if e and e.get("id") and e["id"] not in vistos:
+                vistos.add(e["id"])
+                out.append({"id": e["id"], "titulo": e.get("title") or "", "dur": e.get("duration"), "vistas": e.get("view_count"),
+                            "canal": e.get("channel") or e.get("uploader") or "", "url": f"https://www.youtube.com/watch?v={e['id']}"})
+    return out
+
+
 def quien_es(url):
     """Título y canal de un video, al instante (oEmbed público de YouTube) -> {"titulo", "artista"} o {}."""
     import requests

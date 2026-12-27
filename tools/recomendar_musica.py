@@ -1,25 +1,28 @@
 """
-3 CANCIONES DISTINTAS PARA ESE VIDEO (tipo, ánimo, ritmo y diálogo), comprobadas en YouTube antes de mostrarlas.
+CANCIONES ACTUALES PARA ESE VIDEO, por secciones y comprobadas en YouTube antes de mostrarlas.
 
     from tools import recomendar_musica as RM
     rec = RM.Recomendador(on_estado=print)
-    rec.nuevo(mapa)                 # 1 petición a la IA: 3 grupos de géneros distintos + 3 grupos latinos
-    rec.tres()                      # 3 canciones reales, una de cada grupo -> [{"id", "titulo", "artista", ...}]
-    rec.tres(latino=True)           # «Algo latino»: bachata, funk, reggaetón… para ESE video (0 peticiones)
-    rec.otras()                     # «Otras 3»: las que sobraron, sin gastar otra petición mientras alcancen
-    RM.enlace_escuchar(cancion)     # link de YouTube que empieza cerca del estribillo
+    rec.nuevo(mapa, estilo="amv")   # 1 petición a la IA con TODAS las secciones y los demás estilos
+    rec.secciones()                 # [{"titulo": "Para tu video", "canciones": [3]}, phonk, reggaetón]
+    rec.de("bachata")               # tocó «Bachata»: 3 de ese estilo (0 peticiones mientras alcancen)
+    rec.otras()                     # «Otras»: las que sobraron, sin gastar otra petición mientras alcancen
 
+- Lo que suena ahora sale de listas públicas de YouTube de este año (tendencias()); la IA elige de ahí o propone, y
+  se comprueba la fecha: nada de hace más de ANIOS años, salvo que pidas clásicos.
 - Aquí NO se descarga nada: solo se busca en YouTube. La canción se baja al darle «Usar esta».
 - Nunca se muestra una canción que YouTube no encuentre (título Y artista tienen que coincidir; en mixes y remixes
   se enseña el título real del video de YouTube).
 - No se recomiendan las de tus últimos edits (salvo que te gustaran) ni las que ya te enseñó hace poco.
-- Sin IA disponible: lista de respaldo variada por ánimo, también comprobada en YouTube.
+- Sin IA disponible: las que más suenan en esas listas.
 Lo que eliges se guarda en luna_preferencias.json (tools/preferencias.py).
 """
+import datetime
 import difflib
 import json
-import random
 import re
+import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -27,78 +30,132 @@ from tools import musica_youtube as MY
 from tools import preferencias as PF
 
 RAIZ = Path(__file__).resolve().parent.parent
+CARPETA_TENDENCIAS = RAIZ / "edicion_cache" / "tendencias"
+ANIOS = 3                                   # «actual» = de los últimos 3 años
+VIDEO = "video"                             # la sección «Para tu video»
+# clave -> (título, cuántas se piden, búsqueda de listas de YouTube de este año)
+SECCIONES = {VIDEO: ("Para tu video", 8, None),
+             "phonk": ("Phonk", 6, "phonk {a} viral tiktok"),
+             "reggaetón": ("Reggaetón", 6, "reggaeton {a} exitos"),
+             "dembow": ("Dembow", 5, "dembow dominicano {a} exitos"),
+             "funk": ("Funk brasileño", 5, "funk brasileiro {a} tiktok viral"),
+             "bachata": ("Bachata", 5, "bachata {a} exitos nuevas"),
+             "trap": ("Trap", 5, "trap latino {a} exitos"),
+             "electrónica": ("Electrónica", 5, "edm {a} viral hits")}
+INICIALES = (VIDEO, "phonk", "reggaetón")
+OTROS = ("dembow", "funk", "bachata", "trap", "electrónica")
+# lo que se usa en cada tipo de edit
+POR_ESTILO = {"amv": "anime edit songs {a}", "cinematico": "sad emotional edit songs {a}", "mezcla": "emotional epic edit songs {a}",
+              "viaje": "travel reels songs {a}", "vlog": "aesthetic vlog songs {a}", "motion": "chill background music reels {a}"}
+RESERVA = {"amv": "phonk", "mezcla": "phonk"}          # si faltan para «Para tu video», de dónde se completa
+TIPO_EDIT = {"amv": "AMV (cortes rápidos al beat, energía)", "cinematico": "cinemático (planos largos, emoción)",
+             "mezcla": "mezcla de cinemático y AMV", "viaje": "viaje cinematográfico", "vlog": "vlog con efectos de sonido",
+             "motion": "YouTuber hablando, con motion graphics (la música va de fondo)"}
 
-SISTEMA = """Eres supervisor musical de edits virales (AMV, Reels, TikTok) para un público hispano. Eliges canciones REALES
-que existen en YouTube con ese título y ese artista. Si dudas de que una exista, no la pongas.
-Responde SOLO JSON:
-{"grupos": [{"grupo": "2 palabras como mucho", "canciones": [
-  {"titulo": "...", "artista": "...", "genero": "...", "por_que": "una frase corta en español, sobre algo CONCRETO de este video"}]}],
- "latinas": [igual que grupos]}
-"grupos": EXACTAMENTE 3, de géneros claramente distintos entre sí, los que mejor le vayan a ESTE video.
-"latinas": EXACTAMENTE 3, de géneros latinos distintos entre sí, los que mejor le vayan a ESTE video.
-Cada grupo: EXACTAMENTE 3 canciones, la mejor primero, de artistas distintos. Ninguna canción repetida.
-Géneros que puedes usar: orquestal, rock, phonk, electrónica, synthpop, indie, pop, balada, cinemática, trap, lo-fi, meme;
-latinos: bachata, bachata remix o mix, funk brasileño, funk phonk, montagem, reggaetón, dembow, cumbia, trap latino, salsa;
-y versiones slowed o sped up de edits. Otros que encajen, también.
-Guía (no la sigas siempre igual, varía):
-- pelea, deporte o hype: phonk, funk brasileño, montagem, orquestal, rock, trap.
-- romance o emotivo: bachata, balada, cinemática, slowed.
-- vlog o viaje: indie, bachata suave, lo-fi, reggaetón suave, electrónica.
-- humor: funk, dembow, meme, cumbia.
-Reglas:
-- Manda el ánimo del video; el ritmo de cortes ayuda a elegir el tempo.
-- "generos_recientes" son los que ya le enseñaste: no repitas los mismos 3 en "grupos"; cambia al menos uno.
-- "le_gusta" son sus gustos: si alguno encaja, que UNO de los "grupos" vaya por ahí. Solo uno: siempre variedad.
-- funk brasileño, montagem y funk phonk cuentan como el MISMO género; reggaetón y dembow, no.
-- "artista" es el nombre real del artista, nunca un género ni una palabra suelta. Mayúsculas y minúsculas normales.
-- Si hay mucho diálogo que se entiende, prefiere canciones con poca voz.
-- Conocidas, pero no las de siempre: evita «Time» de Hans Zimmer, «Experience» de Einaudi, «Metamorphosis» de
-  Interworld, «Eye of the Tiger» y parecidas que se ponen en cualquier edit.
-- Título en alfabeto latino, sin «feat.». Pon «(Slowed)», «Remix», «Funk» o «Mix» en el título SOLO si es esa
-  versión, tal como se llama en YouTube. En un mix de varios artistas, "artista" puede ir vacío."""
+SISTEMA = """Eres supervisor musical de edits virales (AMV, Reels, TikTok, CapCut) para un público hispano. Te paso lo que se VE en
+un video y listas de lo que suena AHORA en YouTube. Eliges las canciones que mejor le van a ESE video.
+Responde SOLO JSON, con una lista por sección:
+{"video": [...], "phonk": [...], ...}
+Cada canción es un objeto, de una de estas dos formas:
+- De las listas: {"id": "b3", "por": "la frase"}  (id = el código que sale delante de la canción; no copies su título).
+- Tuya, si le va mejor: {"t": "título", "a": "artista", "g": "género", "y": año, "por": "la frase"}. Solo canciones REALES que estén en YouTube con ese
+  título y ese artista. Si dudas de que exista, no la pongas.
+REGLAS:
+- "video" son las que MEJOR le van a este video, de cualquier lista (vale p. ej. "b4") o tuyas, las mejores primero. Decide por el
+  tipo de edit, el ánimo, el ritmo de la acción y el personaje o tema. AMV de pelea o acción: SOLO phonk, montagem, funk agresivo,
+  hardtekk o rap duro (nada de pop, house alegre ni openings). Triste o emotivo: algo lento y emotivo. Viaje o vlog: algo
+  luminoso y con groove. Alguien hablando: algo suave que no tape la voz.
+- Las demás secciones: solo canciones de ESE género, la que mejor le vaya primero.
+- Pon en cada sección cuántas dice "cuantas". Ninguna repetida, ni dos seguidas del mismo artista.
+- "por" (obligatorio): UNA frase en español, de 8 a 16 palabras, que nombre algo que SE VE en este video (un personaje, un golpe, un lugar,
+  un momento) y diga qué hace la canción ahí. Prohibido lo genérico («tiene mucha energía», «ideal para edits»).
+  Bien: «El bajo entra justo cuando Sendo le revienta la cara a Ippo». Cada frase con un momento distinto si se puede.
+  Solo cosas que estén en "resumen" o "lo_que_se_ve": no inventes escenas (ni público, ni campanas, ni miradas).
+  No inventes datos de la canción que no conozcas (no cites su letra).
+- "no_repitas": ya las conoce, no las pongas. "le_gusta": sus gustos, si encajan."""
+ACTUALES = """
+- SOLO canciones actuales: publicadas de {desde} a hoy ({hoy}), de las que se usan en edits ahora. Nada de clásicos."""
+CLASICAS = """
+- El usuario pidió CLÁSICOS: canciones viejas y muy conocidas; aquí no importa el año y las listas son solo una ayuda."""
 
-# Sin IA: ánimo del video -> 3 grupos. Se baraja y se comprueba igual que lo demás.
-_EPICA = ("épica", "rock / épico", [("Centuries", "Fall Out Boy"),
-          ("Warriors", "Imagine Dragons"), ("Heart of Courage", "Two Steps From Hell"), ("Legends Never Die", "Against The Current"),
-          ("The Phoenix", "Fall Out Boy"), ("Victory", "Two Steps From Hell")])
-_RAPIDA = ("rápida", "phonk / electrónica", [("Murder In My Mind", "Kordhell"), ("Close Eyes", "DVRST"), ("Neon Blade", "MoonDeity"), ("Rave", "Dxrk"), ("Bangarang", "Skrillex")])
-_EMOTIVA = ("emotiva", "cinemático", [("Outro", "M83"), ("Another Love", "Tom Odell"), ("Arrival of the Birds", "The Cinematic Orchestra"),
-            ("Runaway", "AURORA")])
-_SUAVE = ("tranquila", "indie / chill", [("Sunset Lover", "Petit Biscuit"),
-          ("Riptide", "Vance Joy"), ("Intro", "The xx"), ("Coffee", "Beabadoobee"), ("A Moment Apart", "ODESZA")])
-_ALEGRE = ("alegre", "pop / funk", [("Feel It Still", "Portugal. The Man"), ("Electric Feel", "MGMT"),
-           ("Good Days", "SZA"), ("Sunflower", "Post Malone"), ("Tongue Tied", "Grouplove"), ("Adventure of a Lifetime", "Coldplay")])
-_HUMOR = ("divertida", "humor", [("Sneaky Snitch", "Kevin MacLeod"), ("Danza Kuduro", "Don Omar"),
-          ("Gangnam Style", "PSY"), ("Yakety Sax", "Boots Randolph"), ("Rasputin", "Boney M"), ("Monkeys Spinning Monkeys", "Kevin MacLeod")])
-_OSCURA = ("oscura", "dark pop", [("Bury a Friend", "Billie Eilish"), ("Cradles", "Sub Urban"), ("Sail", "AWOLNATION"),
-           ("Mount Everest", "Labrinth"), ("Sweet Dreams", "Eurythmics"), ("Gangsta's Paradise", "Coolio")])
-_BACHATA = ("bachata", "bachata", [("Propuesta Indecente", "Romeo Santos"), ("Obsesión", "Aventura"), ("Imitadora", "Romeo Santos"),
-            ("Darte un Beso", "Prince Royce"), ("La Bachata", "Manuel Turizo"), ("Eres Mía", "Romeo Santos")])
-_FUNK = ("funk", "funk brasileño", [("IMITADORA FUNK (Slowed)", ""), ("Montagem Coral", "DJ Holanda"), ("Bum Bum Tam Tam", "MC Fioti"),
-         ("Tubarão Te Amo", "DJ LK da Escócia"), ("Montagem Mysterious Game", "LXNGVX"), ("Baile de Favela", "MC João")])
-_REGGAETON = ("reggaetón", "reggaetón", [("Gasolina", "Daddy Yankee"), ("Danza Kuduro", "Don Omar"), ("Safaera", "Bad Bunny"),
-              ("Yo Perreo Sola", "Bad Bunny"), ("Ginza", "J Balvin"), ("Moscow Mule", "Bad Bunny")])
-_DEMBOW = ("dembow", "dembow", [("Gogo Dance", "El Alfa"), ("Singapur", "El Alfa"), ("Acuetate", "El Alfa"),
-           ("Suave", "El Alfa"), ("Linda", "Tokischa")])
-_CUMBIA = ("cumbia", "cumbia", [("Nunca Es Suficiente", "Los Ángeles Azules"), ("Amor a Primera Vista", "Los Ángeles Azules"),
-           ("La Colegiala", "Rodolfo Aicardi"), ("17 Años", "Los Ángeles Azules"), ("Como la Flor", "Selena")])
-LATINO = {"epico": (_FUNK, _REGGAETON, _BACHATA), "accion": (_FUNK, _DEMBOW, _REGGAETON),
-          "triste": (_BACHATA, _CUMBIA, _REGGAETON), "calmado": (_BACHATA, _CUMBIA, _REGGAETON),
-          "gracioso": (_DEMBOW, _CUMBIA, _FUNK), "misterio": (_FUNK, _BACHATA, _REGGAETON)}
-POR_GENERO = {"bachata": _BACHATA, "funk": _FUNK, "reggaetón": _REGGAETON, "dembow": _DEMBOW, "cumbia": _CUMBIA,
-              "phonk": _RAPIDA, "rock": _EPICA, "lo-fi": _SUAVE, "indie": _SUAVE, "orquestal": _EMOTIVA, "pop": _ALEGRE}
-RESPALDO = {"epico": (_EPICA, _RAPIDA, _EMOTIVA), "accion": (_RAPIDA, _EPICA, _OSCURA),
-            "triste": (_EMOTIVA, _SUAVE, _EPICA), "calmado": (_SUAVE, _ALEGRE, _EMOTIVA),
-            "gracioso": (_HUMOR, _ALEGRE, _RAPIDA), "misterio": (_OSCURA, _EMOTIVA, _RAPIDA)}
+
+# ----------------------------------------------------------------------------- lo que suena ahora
+_BASURA = re.compile(r"\b(playlist|mix|megamix|mixtape|compilation|top \d+|hour|hora|live|en vivo|tutorial|reaction|teaser|trailer|"
+                     r"behind the scenes|amv|edit audios?|audios? para|vs|episode|opening|ending|parody|cover|prod by|karaoke|instrumental|deleted|private)\b")
+_ADORNO = re.compile(r"\s*[\(\[][^\)\]]*\b(official|oficial|video|audio|lyrics?|letra|visuali[sz]er|music|clip|mv|hd|4k|prod)\b[^\)\]]*[\)\]]"
+                     r"|\s*[|/]\s*(official|video|audio|lyrics?|letra|visuali[sz]er).*$", re.I)
+
+
+def _limpia(t):
+    t = unicodedata.normalize("NFKC", str(t or ""))                 # «𝙁𝙐𝙉𝙆» -> «FUNK»
+    t = re.sub(r"\s*#\S+", "", _ADORNO.sub("", t))
+    partes = [p for p in re.split(r"\s+[|]\s+", t) if p.strip()]
+    t = partes[0] if partes and len(partes[0]) >= 4 else t
+    return re.sub(r"\s+", " ", re.sub(r"[^\w\s()\[\]&'’+,.:|/\-–$!¿?¡]", " ", t)).strip(" |-–,")
+
+
+def _partir(titulo, canal, canales=()):
+    """«Karol G - Provenza (Official Video)» -> ("Provenza", "Karol G"); sin guion, el artista es el canal."""
+    t = _limpia(titulo)
+    m = re.match(r"^(.{2,60}?)\s+[-–—|]\s+(.{2,})$", t)
+    if m:
+        a, b = m.group(1).strip(), m.group(2).strip(" \"'")
+        gente = re.compile(r"\b(dj|mc)\b|,", re.I)          # «Posso até… - DJ Japa NK, MC Jacaré»: aquí va al revés
+        c = MY._n(re.sub(r"\s*(- Topic|VEVO)$", "", str(canal or ""), flags=re.I)).strip()
+        del_canal = [w for w in c.split() if len(w) >= 5]
+        if any(w in MY._n(b).split() and w not in MY._n(a).split() for w in del_canal) or len(gente.findall(b)) > len(gente.findall(a)) + 1 \
+                or MY._n(b).strip() in canales and MY._n(a).strip() not in canales:
+            a, b = b, a
+        return b, a
+    return t, re.sub(r"\s*(- Topic|VEVO)$", "", _limpia(canal) or str(canal or ""), flags=re.I).strip()
+
+
+def tendencias(clave, consulta, dias=7):
+    """Canciones de las listas públicas de YouTube de este año -> [{"id", "titulo", "artista", "dur", "vistas", …}].
+    Solo títulos (no se descarga nada) y se guardan una semana. [] si YouTube no responde."""
+    f = CARPETA_TENDENCIAS / f"{re.sub(r'[^a-z0-9]+', '_', MY._n(clave))}.json"
+    viejas = []
+    try:
+        d = json.loads(f.read_text(encoding="utf-8"))
+        viejas = d["canciones"]
+        if d.get("consulta") == consulta and time.time() - d["cuando"] < dias * 86400:
+            return viejas
+    except (OSError, ValueError, KeyError):
+        pass
+    try:
+        crudas = MY.canciones_de_listas(consulta)
+    except RuntimeError:
+        return viejas
+    canales = {MY._n(re.sub(r"\s*(- Topic|VEVO)$", "", r["canal"], flags=re.I)).strip() for r in crudas}
+    out, vistos = [], set()
+    for r in crudas:
+        n = MY._n(r["titulo"])
+        if not r.get("dur") or not 60 <= r["dur"] <= 420 or _BASURA.search(n) or (r.get("vistas") or 0) < 100_000:
+            continue
+        titulo, artista = _partir(r["titulo"], r["canal"], canales)
+        clave_c = MY._n(_titulo(titulo)).strip()
+        if not clave_c or not artista or clave_c in vistos or len(titulo) > 70:
+            continue
+        vistos.add(clave_c)
+        out.append({"id": r["id"], "titulo": titulo, "artista": artista, "dur": r["dur"], "canal": r["canal"],
+                    "url": r["url"], "titulo_youtube": r["titulo"], "vistas": r["vistas"]})
+    if not out:
+        return viejas
+    CARPETA_TENDENCIAS.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"cuando": time.time(), "consulta": consulta, "canciones": out[:60]}, ensure_ascii=False),
+                 encoding="utf-8")
+    return out[:60]
 
 
 # ----------------------------------------------------------------------------- lo que se sabe del video
-def datos_video(mapa):
-    """Lo que la IA necesita para elegir: tipo, ánimo, ritmo medido, diálogo y momentos."""
+def datos_video(mapa, estilo=None):
+    """Lo que la IA necesita para elegir: tipo de edit, ánimo, ritmo medido, diálogo y lo que se ve en cada momento."""
     dur = float(mapa.get("duracion") or 0)
     moms = sorted(mapa.get("momentos") or [], key=lambda m: -(m.get("intensidad") or 0))
     d = {k: mapa.get(k) for k in ("titulo", "tipo", "juego", "ambiente", "resumen", "idioma")
          if mapa.get(k) not in (None, "", "ninguno")}
+    if estilo:
+        d["tipo_de_edit"] = TIPO_EDIT.get(estilo, estilo)
     d["duracion_s"] = round(dur)
     escenas = len(mapa.get("cambios_de_escena") or [])
     if dur > 0 and escenas:                         # la lista se corta en 80: se mide hasta el último que hay
@@ -107,12 +164,18 @@ def datos_video(mapa):
         d["ritmo"] = f"{'rápido' if pm > 25 else 'medio' if pm > 10 else 'lento'} ({pm:.0f} cambios de plano por minuto)"
     if moms:
         d["intensidad_media"] = round(sum(float(m.get("intensidad") or 0) for m in moms) / len(moms), 1)
-        d["momentos"] = [m.get("que_pasa") for m in moms[:7] if m.get("que_pasa")]
+        d["lo_que_se_ve"] = [f"{MY.mmss(m.get('inicio'))} {m['que_pasa']}" + (f" ({m['emocion']})" if m.get("emocion") else "")
+                             for m in moms[:9] if m.get("que_pasa")]
     frases = mapa.get("frases") or []
     habla = sum(max(0.0, float(f["fin"]) - float(f["inicio"])) for f in frases)
     d["dialogo"] = ("no hay" if not frases else
                     f"{'mucho' if dur and habla / dur > 0.35 else 'algo'} ({len(frases)} frases)")
     return d
+
+
+def visto(mapa):
+    """¿Gemini llegó a mirar este video? (si no, solo se sabe el audio y los cortes)"""
+    return bool(mapa.get("momentos") or mapa.get("resumen"))
 
 
 # ----------------------------------------------------------------------------- ¿es la misma canción?
@@ -252,7 +315,7 @@ def _verificar_variante(c):
 
 def genero_pedido(texto):
     """«ponle una bachata», «quiero algo de funk», «algo latino» -> "bachata" / "funk" / "latino", o None."""
-    m = re.match(r"^(?:luna |mejor |prefiero |quiero |dame |ponle |pon |usa |con |que sea |otra |recomiendame |"
+    m = re.match(r"^(?:luna |mejor |prefiero |quiero |dame |ponle |pon |usa |con |que sea |otra |otro |recomiendame |estilo |"
                  r"una? |algo (?:de )?|musica (?:de )?|canciones (?:de )?|mas )*"
                  r"(latino|latina|[a-z ]{3,20}?)(?: (?:mix|remix|slowed|brasileno|porfa|por favor))*$", re.sub(r"\s+", " ", MY._n(texto)).strip())
     if not m:
@@ -260,47 +323,79 @@ def genero_pedido(texto):
     g = m.group(1).strip()
     if g in ("latino", "latina"):
         return "latino"
+    if g in ("clasicos", "clasicas", "clasico", "viejitas", "viejas", "antiguas"):
+        return "clásicos"
     claros = ("bachata", "funk", "phonk", "funk phonk", "montagem", "reggaeton", "regueton", "dembow", "cumbia", "salsa", "merengue", "lofi",
-              "lo fi", "trap", "trap latino", "rock", "indie", "corridos", "balada", "electronica", "orquestal", "epica")
-    return PF.familia(g) if g in claros else None
+              "lo fi", "trap", "trap latino", "rock", "indie", "corridos", "balada", "electronica", "orquestal", "epica", "rap", "hip hop",
+              "drill", "pop", "house", "techno", "metal")
+    otros = {"hardstyle": "hardstyle", "jersey club": "jersey club", "k pop": "k-pop", "kpop": "k-pop", "j pop": "j-pop", "jpop": "j-pop",
+             "afrobeat": "afrobeat", "afrobeats": "afrobeat", "corridos tumbados": "corridos tumbados", "hardtekk": "hardtekk",
+             "breakcore": "breakcore", "rnb": "r&b", "r b": "r&b", "jazz": "jazz", "flamenco": "flamenco"}
+    if g in otros:
+        return otros[g]
+    f = PF.familia(g) if g in claros else None
+    return "trap" if f == "trap latino" else f
+
+
+def pide_clasicos(texto):
+    """«ponle un clásico», «algo de los 80», «música vieja»."""
+    return bool(re.search(r"\b(clasic[oa]s?|viejit[oa]s?|antigu[oa]s?|retro|(musica|canci\w+) viej\w+|de los (19)?[6-9]0|de los 2000|noventas?|ochentas?)\b",
+                          MY._n(texto)))
 
 
 def _rescatar(texto):
-    """Flash-Lite a veces cierra mal una llave: se leen los grupos uno a uno, que casi siempre vienen enteros."""
-    corte = texto.find('"latinas"')
-    out = {"grupos": [], "latinas": []}
-    for m in re.finditer(r'\{\s*"grupo"\s*:', texto):
-        try:
-            g, _fin = json.JSONDecoder().raw_decode(texto, m.start())
-        except ValueError:
-            continue
-        out["latinas" if 0 <= corte < m.start() else "grupos"].append(g)
-    return out if out["grupos"] or out["latinas"] else None
+    """Flash-Lite a veces cierra mal una llave: se lee sección por sección lo que venga entero."""
+    out = {}
+    cabezas = list(re.finditer(r'"([^"]{3,14})"\s*:\s*(?=\[)', texto))
+    for m, sig in zip(cabezas, cabezas[1:] + [None]):
+        cs = []
+        for t in re.finditer(r"\{[^{}]+\}", texto[m.end():sig.start() if sig else None]):
+            try:
+                cs.append(json.loads(t.group(0)))
+            except ValueError:
+                continue
+        if cs:
+            out[m.group(1)] = cs
+    return out or None
 
 
 class Recomendador:
     def __init__(self, on_estado=None, registro=None):
         self.on_estado, self.registro = on_estado, registro
-        self.mapa, self.grupos, self.latinas = {}, [], []     # grupos = [{"grupo", "canciones": [por comprobar]}]
-        self.genero = None                        # pidió uno concreto («ponle una bachata»)
+        self.mapa, self.estilo = {}, None
+        self.lotes = {}                           # clave de sección -> [canciones por comprobar]
+        self.clasicos = False
         self.descartadas = []                     # [(canción, motivo)] para el log y las pruebas
-        self.sin_ia = None                        # motivo si se usó la lista de respaldo
+        self.sin_ia = None                        # motivo si no se pudo preguntar a la IA
+        self._ya = []                             # las que ya enseñó para este video
 
     def _estado(self, t):
         if self.on_estado:
             self.on_estado(t)
 
-    def nuevo(self, mapa, genero=None):
-        """1 petición (como mucho): 9 canciones en 3 grupos distintos + 9 latinas. genero = todas de ese género."""
+    # ---- pedirlas
+    def nuevo(self, mapa, estilo=None, genero=None, clasicos=False):
+        """1 petición (como mucho) con todas las secciones juntas. genero = solo ese género (uno que no estaba)."""
         from tools import cerebro as CB
-        self.mapa, self.sin_ia, self.genero = mapa or {}, None, genero
+        if mapa is not self.mapa:
+            self._ya = []
+        self.mapa, self.estilo, self.sin_ia, self.clasicos = mapa or {}, estilo or self.estilo, None, clasicos
+        claves = [genero] if genero else list(SECCIONES)
+        listas = self._listas(claves)
         usadas, mostradas = _vetadas()
         pref = PF.musica()
-        nombres = [f"{u['titulo']} {u.get('artista') or ''}".strip() for u in usadas + mostradas]
-        pedido = {"video": datos_video(self.mapa), "no_repitas": list(dict.fromkeys(nombres))[-45:]}
-        recientes = [PF.familia(x.get("genero")) or x.get("genero") for x in pref["mostradas"][-6:]]
-        if recientes:
-            pedido["generos_recientes"] = list(dict.fromkeys(r for r in recientes if r))
+        nombres = [f"{u['titulo']} {u.get('artista') or ''}".strip() for u in usadas + mostradas + self._ya]
+        codigos, texto_listas = {}, {}
+        for i, (clave, cs) in enumerate(listas.items()):
+            letra = "abcdefghijkl"[i]
+            libres = [c for c in cs if not any(es_la_misma(c, u) for u in usadas + mostradas + self._ya)][:14]
+            for k, c in enumerate(libres, 1):
+                codigos[f"{letra}{k}"] = dict(c, genero=clave)
+            texto_listas["edits de este tipo" if clave == VIDEO else clave] = [
+                f"{letra}{k} {c['titulo'][:48]} — {c['artista'][:28]}" for k, c in enumerate(libres, 1)]
+        pedido = {"video": datos_video(self.mapa, self.estilo),
+                  "cuantas": {c: SECCIONES[c][1] if c in SECCIONES else 6 for c in claves},
+                  "suena_ahora": texto_listas, "no_repitas": list(dict.fromkeys(nombres))[-45:]}
         gusta = {}
         if pref["generos"]:
             gusta["generos_que_mas_elige"] = sorted(pref["generos"], key=lambda g: -pref["generos"][g])[:4]
@@ -311,111 +406,153 @@ class Recomendador:
             gusta["ejemplos"] = [f"{r['titulo']}: {r.get('nota') or ''}".strip(": ") for r in pref["referencias"][-3:]]
         if gusta:
             pedido["le_gusta"] = gusta
-        if genero:
-            pedido["pedido_del_usuario"] = (f"quiere {genero}: los 3 de \"grupos\" tienen que ser de ese género, con ánimos "
-                                            "o subestilos distintos (original, remix, slowed…). \"latinas\" puede ir vacío")
+        hoy = datetime.date.today()
+        reglas = CLASICAS if clasicos else ACTUALES.format(desde=hoy.year - ANIOS, hoy=hoy.isoformat())
         self._estado("Luna está pensando qué música le va a tu video…")
+        d = {}
         try:
-            d, _quien = CB.pedir_json(SISTEMA, json.dumps(pedido, ensure_ascii=False), 3600, None, self.on_estado,
-                                      self.registro, una_respuesta=True, lista_en="grupos", prisa=30, rescatar=_rescatar)
-            self.grupos = self._leer(d.get("grupos"), distintos=not genero)
-            self.latinas = self._leer(d.get("latinas"))
+            d, _quien = CB.pedir_json(SISTEMA + reglas, json.dumps(pedido, ensure_ascii=False), 5000, None, self.on_estado,
+                                      self.registro, una_respuesta=True, prisa=25, rescatar=_rescatar)
         except CB.SinCuota as e:
-            self.sin_ia, self.grupos, self.latinas = str(e), [], []
-        if len(self.grupos) < 3:
-            if not self.grupos:
-                self.sin_ia = self.sin_ia or "la IA no dio canciones"
-            self._completar(self.grupos, genero)
-        if len(self.latinas) < 3:
-            self._completar(self.latinas, "latino")
+            self.sin_ia = str(e)
+        vistas = []
+        for clave in claves:
+            leidas = self._leer(d, clave, codigos)
+            if not leidas and not self.sin_ia:
+                self.sin_ia = f"la IA no dio canciones de {clave}"
+            # detrás de las de la IA, las que más suenan de esa lista: por si alguna no pasa la comprobación
+            de = RESERVA.get(self.estilo, VIDEO) if clave == VIDEO else clave
+            resto = [dict(c, genero=c["genero"] if c["genero"] != VIDEO else "", por_que="") for c in codigos.values()
+                     if c["genero"] == (de if de in listas else clave)]
+            if clave == VIDEO:
+                resto = resto[::-1]                          # (las primeras son para la sección de ese género)
+            lote = []
+            for c in leidas + resto:
+                if not any(es_la_misma(c, u) for u in vistas + lote):
+                    lote.append(c)
+            self.lotes[clave] = lote
+            vistas += leidas
         return self
 
-    @staticmethod
-    def _leer(lista, distintos=True):
-        """Lo que mandó la IA -> grupos limpios, sin dos del mismo género (si distintos)."""
-        grupos, vistos = [], set()
-        for g in lista if isinstance(lista, list) else []:
-            if not isinstance(g, dict):
-                continue
-            nombre = str(g.get("grupo") or "").strip()[:24]
-            canciones = [{"titulo": str(c["titulo"]).strip()[:80], "artista": str(c.get("artista") or "").strip()[:60],
-                          "genero": str(c.get("genero") or nombre).strip().lower()[:30], "grupo": nombre,
-                          "por_que": str(c.get("por_que") or "").strip()[:180]}
-                         for c in g.get("canciones") or [] if isinstance(c, dict) and c.get("titulo")
-                         and (c.get("artista") or MY.es_variante(c["titulo"]))]
-            if not canciones:
-                continue
-            clave = PF.familia(canciones[0]["genero"]) or MY._n(nombre) if distintos else len(grupos)
-            if clave not in vistos:
-                vistos.add(clave)
-                grupos.append({"grupo": nombre, "canciones": canciones})
-        return grupos[:3]
-
-    def _completar(self, grupos, genero=None):
-        """Rellena hasta 3 grupos con la lista de respaldo, sin repetir género."""
-        animo = str(self.mapa.get("ambiente") or "epico")
-        moms = sorted(self.mapa.get("momentos") or [], key=lambda m: -(m.get("intensidad") or 0))
-        que = f"«{moms[0]['que_pasa'][:90]}»" if moms and moms[0].get("que_pasa") else f"un video de ánimo {animo}"
-        if genero and genero != "latino" and genero in POR_GENERO:
-            nombre, gen, lista = POR_GENERO[genero]
-            cs = random.sample(lista, len(lista))
-            fuentes = [(nombre, gen, cs[k::3]) for k in range(3)]
-        else:
-            tabla = LATINO if genero == "latino" else RESPALDO
-            fuentes = list(tabla.get(animo, tabla["epico"]))
-            hay = {PF.familia(g["canciones"][0]["genero"]) for g in grupos}
-            fuentes = [f for f in fuentes if PF.familia(f[1]) not in hay]
-        for nombre, gen, lista in fuentes[:3 - len(grupos)]:
-            cs = [{"titulo": t, "artista": a, "genero": gen, "grupo": nombre, "por_que": f"opción {nombre}, por si la prefieres así: le va a {que}"}
-                  for t, a in lista]
-            random.shuffle(cs)
-            grupos.append({"grupo": nombre, "canciones": cs})
-
-    def _siguiente(self, grupo, usadas, mostradas):
-        """La próxima canción de ese grupo que exista de verdad y no se repita, o None."""
-        while grupo["canciones"]:
-            c = grupo["canciones"].pop(0)
-            if any(es_la_misma(c, u) for u in usadas):
-                self.descartadas.append((c, "ya la usaste hace poco"))
-                continue
-            if any(es_la_misma(c, u) for u in mostradas):
-                self.descartadas.append((c, "ya te la enseñé hace poco"))
-                continue
-            v = verificar(c)
-            if v is None:
-                self.descartadas.append((c, "YouTube no la encuentra"))
-                continue
-            if any(es_la_misma(v, u) for u in usadas) or any(v["id"] == u.get("id") for u in mostradas):
-                self.descartadas.append((c, "ya la usaste o te la enseñé hace poco"))
-                continue
-            return v
-        return None
-
-    def tres(self, latino=False):
-        """-> hasta 3 canciones reales, una por grupo. RuntimeError si YouTube no responde."""
-        usadas, mostradas = _vetadas()
-        self._estado("Comprobando en YouTube que las canciones existan…")
+    def _listas(self, claves):
+        """Lo que suena ahora, por sección (a la vez, y guardado una semana)."""
+        a = "clasicos" if self.clasicos else datetime.date.today().year
+        consultas = {}
+        for c in claves:
+            q = POR_ESTILO.get(self.estilo, "viral edit songs {a}") if c == VIDEO else \
+                SECCIONES[c][2] if c in SECCIONES else c + " {a} viral hits"
+            consultas[c] = q.format(a=a)
+        self._estado("Mirando qué suena ahora en YouTube…")
         with ThreadPoolExecutor(3) as ex:
-            out = [c for c in ex.map(lambda g: self._siguiente(g, usadas, mostradas),
-                                     self.latinas if latino else self.grupos) if c]
-        unicas = []
-        for c in out:
-            if not any(es_la_misma(c, u) for u in unicas):
-                unicas.append(c)
-        PF.musica_mostrada(unicas)
-        return unicas
+            rs = list(ex.map(lambda c: tendencias(consultas[c], consultas[c]), consultas))
+        return dict(zip(consultas, rs))
 
-    def otras(self, latino=False):
-        """«Otras 3» / «Algo latino»: lo que ya se pidió (0 peticiones); si no alcanza, una tanda nueva (1)."""
-        grupos = self.latinas if latino else self.grupos
-        if len(grupos) == 3 and all(g["canciones"] for g in grupos):
-            r = self.tres(latino)
-            if len(r) == 3:
+    @staticmethod
+    def _leer(d, clave, codigos):
+        """Una sección de la respuesta -> canciones limpias."""
+        lista = d.get(clave) or next((v for k, v in d.items() if (PF.familia(k) or k) == clave), None)
+        out = []
+        for x in lista if isinstance(lista, list) else []:
+            if not isinstance(x, dict):
+                continue
+            c = codigos.get(str(x.get("id") or "").strip().split(" ")[0].lower())
+            if c is not None:
+                c = dict(c, genero="" if c["genero"] == VIDEO else c["genero"])
+            elif x.get("t") and (x.get("a") or MY.es_variante(x["t"])):
+                c = {"titulo": str(x["t"]).strip()[:80], "artista": str(x.get("a") or "").strip()[:60],
+                     "genero": str(x.get("g") or "").strip().lower()[:30],
+                     "anio": int(x["y"]) if re.fullmatch(r"(19|20)\d\d", str(x.get("y"))) else None}
+            else:
+                continue
+            por = str(x.get("por") or "").strip()[:170]
+            if len(por.split()) < 5 or MY._n(por).startswith(MY._n(c["titulo"])[:20]):
+                por = ""                                         # copió el título: no es un motivo
+            out.append(dict(c, por_que=por))
+        return out
+
+    # ---- comprobarlas
+    def _buena(self, c, usadas, mostradas):
+        """-> la canción comprobada (existe, es actual y no se repite) o None, anotando el motivo."""
+        def no(motivo):
+            self.descartadas.append((c, motivo))
+        minimo = datetime.date.today().year - ANIOS
+        if any(es_la_misma(c, u) for u in usadas):
+            return no("ya la usaste hace poco")
+        if any(es_la_misma(c, u) for u in mostradas):
+            return no("ya te la enseñé hace poco")
+        if not self.clasicos and c.get("anio") and c["anio"] < minimo:
+            return no(f"es de {c['anio']}")
+        v = c if c.get("id") else verificar(c)
+        if v is None:
+            return no("YouTube no la encuentra")
+        if any(es_la_misma(v, u) for u in usadas) or any(v["id"] == u.get("id") for u in mostradas):
+            return no("ya la usaste o te la enseñé hace poco")
+        anio = min([x for x in (MY.anio_de(v["id"]), c.get("anio")) if x], default=None)
+        if not self.clasicos and (anio is None or anio < minimo):
+            return no(f"es de {anio}" if anio else "no pude comprobar de cuándo es")
+        return dict(v, anio=anio)
+
+    def _tres_de(self, clave, usadas, mostradas, n=3):
+        out = []
+        lote = self.lotes.get(clave) or []
+        while lote and len(out) < n:
+            c = lote.pop(0)
+            if any(MY._n(_artista(c["artista"])) == MY._n(_artista(o["artista"])) for o in out):
+                self.descartadas.append((c, "otra del mismo artista"))
+                continue
+            v = self._buena(c, usadas, mostradas)
+            if v:
+                out.append(self._con_motivo(v, clave))
+        return out
+
+    def _con_motivo(self, c, clave):
+        nombre = SECCIONES[clave][0] if clave in SECCIONES else clave.capitalize()
+        c = dict(c, grupo=nombre, genero=c.get("genero") or "")
+        if not c["por_que"]:                          # vino de la lista de lo que suena, sin la IA
+            moms = sorted(self.mapa.get("momentos") or [], key=lambda m: -(m.get("intensidad") or 0))
+            que = (moms[len(self._ya) % min(3, len(moms))].get("que_pasa") or "").rstrip(".") if moms else ""
+            c["por_que"] = f"Suena mucho ahora; la probaría en «{que[:90]}»." if que else "De lo que más suena ahora."
+        return c
+
+    def _secciones_de(self, claves):
+        """-> [{"clave", "titulo", "canciones"}] comprobadas. RuntimeError si YouTube no responde."""
+        usadas, mostradas = _vetadas()
+        mostradas = mostradas + self._ya
+        self._estado("Comprobando en YouTube que existan y sean actuales…")
+        with ThreadPoolExecutor(3) as ex:
+            rs = list(ex.map(lambda c: self._tres_de(c, usadas, mostradas), claves))
+        out, vistas = [], []
+        for clave, cs in zip(claves, rs):
+            cs = [c for c in cs if not any(es_la_misma(c, u) for u in vistas)]
+            vistas += cs
+            if cs:
+                out.append({"clave": clave, "titulo": SECCIONES[clave][0] if clave in SECCIONES else clave.capitalize(),
+                            "canciones": cs})
+        self._ya += vistas
+        PF.musica_mostrada(vistas)
+        return out
+
+    def secciones(self):
+        """Lo primero que se enseña: para tu video, phonk y reggaetón (3 de cada una)."""
+        return self._secciones_de(INICIALES)
+
+    def de(self, genero):
+        """3 de un estilo: las que ya se pidieron (0 peticiones); si no alcanzan o no estaba, 1 petición."""
+        if genero == "latino":
+            return self._secciones_de(("reggaetón", "bachata", "dembow"))
+        if len(self.lotes.get(genero) or []) >= 3:
+            r = self._secciones_de((genero,))
+            if r and len(r[0]["canciones"]) == 3:
                 return r
-        return self.nuevo(self.mapa, None if latino else self.genero).tres(latino)
+        if genero == "clásicos":
+            return self.nuevo(self.mapa, clasicos=True).secciones()
+        return self.nuevo(self.mapa, genero=genero)._secciones_de((genero,))
 
-
-def enlace_escuchar(c):
-    """▶️ Escuchar: el link de YouTube cerca del estribillo (no se descarga nada). -> {"url", "segundo", "que"}"""
-    seg, que = MY.mejor_segundo(c["url"], c.get("dur"))
-    return {"url": f"{c['url']}&t={seg}s", "segundo": seg, "que": que}
+    def otras(self, claves=INICIALES):
+        """«Otras»: 3 más de cada sección que se estaba viendo."""
+        if any(len(self.lotes.get(k) or []) < 3 for k in claves):
+            if len(claves) == 1 and claves[0] != VIDEO:
+                self.nuevo(self.mapa, genero=claves[0])
+            else:
+                self.nuevo(self.mapa, clasicos=self.clasicos)
+        return self._secciones_de(claves)

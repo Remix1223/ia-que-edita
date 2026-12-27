@@ -129,7 +129,7 @@ def musica_elegida(c):
 
 def musica_mostrada(canciones):
     m = musica()
-    m["mostradas"] = (m["mostradas"] + [_ficha(c) for c in canciones])[-30:]
+    m["mostradas"] = (m["mostradas"] + [_ficha(c) for c in canciones])[-60:]
     _guardar_musica(m)
 
 

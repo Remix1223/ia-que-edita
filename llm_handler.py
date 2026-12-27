@@ -387,6 +387,9 @@ class LLMHandler:
         x = " " + _n(texto) + " "
         if x.strip() == "":
             return None
+        from tools import ejemplo as EJ
+        if EJ.pide(texto, bool(EJ.links(texto))):       # «como el ejemplo pero con otra música» es para el edit
+            return None
         # un link de YouTube es música PARA EL EDIT (lo baja Luna), salvo que pida claro escucharla aquí
         if re.search(r"youtu\.?be", texto or "", re.I) and not any(v in x for v in self.VERBOS_FUERTES):
             return None
@@ -558,7 +561,10 @@ class LLMHandler:
         if self.agente is not None and self.agente.activo and any(s in x for s in self.SALIR_EDITOR):
             return True
         # una vez que empezó una sesión de edición, todo sigue con la editora (aunque el primer turno fallara)
-        return bool(vids_subidos) or self.agente is not None
+        if not vids_subidos and self.agente is None:            # «edita el mío como este <link>»: aún sin tu video
+            from tools import ejemplo as EJ
+            return any(k["rol"] == "ejemplo" for k in EJ.links(texto)) and EJ.pide(texto, True)
+        return True
 
     def es_pregunta(self, texto):
         """Con la editora abierta, «¿qué canción le pusiste?» se responde: no es una orden para el reproductor."""
@@ -568,13 +574,13 @@ class LLMHandler:
     def espera_cancion(self):
         """La editora está preguntando la música del edit: «pon X» es para el edit, no para el reproductor."""
         a = self.agente
-        return a is not None and bool(a._espera_cancion or a._pendiente)
+        return a is not None and bool(a._espera_cancion or a._pendiente or a._ej)
 
-    def escuchar_cancion(self, id_):
-        """▶️ Escuchar: el link de YouTube de una canción recomendada, cerca del estribillo (no se baja nada)."""
+    def escuchar_cancion(self, id_, de_nuevo=False):
+        """▶️ Escuchar: el audio de una canción recomendada para oírlo en el programa (no se baja nada)."""
         if self.agente is None:
             raise RuntimeError("esa recomendación es de una sesión que ya cerré")
-        return self.agente.escuchar(id_)
+        return self.agente.escuchar(id_, de_nuevo)
 
     def _editar_con_agente(self, texto, archivos):
         from tools.agente_editor import AgenteEditor
@@ -597,7 +603,9 @@ class LLMHandler:
         opciones = [dict(o, accion=o.get("accion") or "directo") for o in r["opciones"]]
         out = self._r(r["texto"], opciones, r["video"], voz=r.get("voz") or None)
         out["momentos"] = r.get("momentos") or []
+        out["antes_de_editar"] = r.get("antes_de_editar")
         out["video_b"] = r.get("video_b")
+        out["imagen"] = r.get("imagen")
         out["canciones"] = r.get("canciones") or []
         out["fallos"] = r["fallos"]
         out["peticiones"] = r.get("peticiones", [])

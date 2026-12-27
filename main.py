@@ -8,8 +8,10 @@ cómo va el video y puede charlar contigo (y ponerte música) mientras lo edita.
 
 Ejecutar:  python main.py
 """
+import html
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -295,12 +297,22 @@ def _aparecer(widget):
     widget._anim = an
 
 
+def _con_negritas(texto):
+    """El markdown que a veces trae Luna (**negrita**, # título, `código`) -> texto con formato, sin asteriscos."""
+    t = html.escape(re.sub(r"(?m)^#{1,4} +(.+)$", r"**\1**", texto))
+    t = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t).replace("**", "")
+    t = re.sub(r"`([^`\n]+)`", r"\1", t)
+    return '<span style="white-space:pre-wrap;">' + t.replace("\n", "<br>") + "</span>"
+
+
 class Burbuja(QWidget):
     def __init__(self, texto, es_yo, ancho_max):
         super().__init__()
         fila = QHBoxLayout(self)
         fila.setContentsMargins(0, 0, 0, 0)
-        self.lbl = QLabel(texto)
+        self.lbl = QLabel()
+        self.lbl.setTextFormat(Qt.PlainText if es_yo else Qt.RichText)
+        self.lbl.setText(texto if es_yo else _con_negritas(texto))
         self.lbl.setWordWrap(True)
         self.lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.lbl.setStyleSheet(ESTILO_BURBUJA_YO if es_yo else ESTILO_BURBUJA_IA)
@@ -338,13 +350,13 @@ class TarjetaMomentos(QFrame):
     """Los momentos que eligió Luna, en miniaturas numeradas: ✕ lo quita, ↻ lo cambia por otro."""
     elegido = Signal(dict)
 
-    def __init__(self, momentos):
+    def __init__(self, momentos, antes=False):
         super().__init__()
         self.setStyleSheet("QFrame{background:rgba(22,20,50,0.78);border:1px solid rgba(255,255,255,0.14);"
                            "border-radius:18px;} QLabel{background:transparent;border:none;color:#EEEBFF;}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 12, 12, 12)
-        titulo = QLabel("Momentos elegidos · ✕ quitar · ↻ cambiar")
+        titulo = QLabel(("Los mejores momentos" if antes else "Momentos elegidos") + " · ✕ quitar · ↻ cambiar")
         titulo.setFont(QFont(FUENTE, 10, QFont.DemiBold))
         lay.addWidget(titulo)
         rejilla = QWidget()
@@ -359,10 +371,10 @@ class TarjetaMomentos(QFrame):
             if not pm.isNull():
                 img.setPixmap(pm.scaled(92, 70, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
             img.setFixedSize(92, 70)
-            img.setToolTip(f"Momento {m['n']} · en {m['t']:.1f} s del edit")
+            img.setToolTip(m.get("ayuda") or f"Momento {m['n']} · en {m['t']:.1f} s del edit")
             col.addWidget(img)
             fila = QHBoxLayout()
-            num = QLabel(str(m["n"]))
+            num = QLabel(f"{m['n']}" + (f" · {m['pie']}" if m.get("pie") else ""))
             num.setFont(QFont(FUENTE, 9, QFont.Bold))
             fila.addWidget(num)
             for txt, verbo, ayuda in (("✕", "Quita", "Quitar este momento"), ("↻", "Cambia", "Cambiarlo por otro")):
@@ -381,43 +393,86 @@ class TarjetaMomentos(QFrame):
         _aparecer(self)
 
 
+class TarjetaImagen(QFrame):
+    """Cuadros del ejemplo (arriba) y de tu edit (abajo). Un clic la abre en grande."""
+
+    def __init__(self, ruta):
+        super().__init__()
+        self.ruta = ruta
+        self.setStyleSheet("QFrame{background:rgba(22,20,50,0.78);border:1px solid rgba(255,255,255,0.14);"
+                           "border-radius:18px;} QLabel{background:transparent;border:none;color:#EEEBFF;}")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 12, 12, 12)
+        titulo = QLabel("El ejemplo y tu edit, lado a lado")
+        titulo.setFont(QFont(FUENTE, 10, QFont.DemiBold))
+        lay.addWidget(titulo)
+        img = QLabel()
+        pm = QPixmap(ruta)
+        if not pm.isNull():
+            img.setPixmap(pm.scaledToWidth(min(530, pm.width()), Qt.SmoothTransformation))
+        lay.addWidget(img)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setToolTip("Ver en grande")
+        self.setMaximumWidth(560)
+        _aparecer(self)
+
+    def mousePressEvent(self, _e):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self.ruta))
+
+
 class TarjetaCanciones(QFrame):
-    """Las 3 canciones recomendadas: por qué encaja cada una, ▶️ Escuchar y Usar esta."""
+    """Las canciones recomendadas, por secciones: por qué encaja cada una, ▶️ Escuchar (aquí mismo) y ✅ Usar esta."""
     elegido = Signal(dict)
 
-    def __init__(self, canciones):
+    def __init__(self, secciones):
         super().__init__()
+        self.botones = {}                                # id -> sus botones ▶️/⏸
         self.setStyleSheet("QFrame{background:rgba(22,20,50,0.78);border:1px solid rgba(255,255,255,0.14);"
                            "border-radius:18px;} QLabel{background:transparent;border:none;color:#EEEBFF;}")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(14, 12, 14, 12)
-        lay.setSpacing(6)
-        for i, c in enumerate(canciones, 1):
-            nombre = f"{c['titulo']} — {c['artista']}"
-            titulo = QLabel(f"{i}. {nombre}")
-            titulo.setTextFormat(Qt.PlainText)
-            titulo.setFont(QFont(FUENTE, 11, QFont.DemiBold))
-            titulo.setWordWrap(True)
-            lay.addWidget(titulo)
-            sub = QLabel(f"{c.get('grupo', '')} · {c.get('genero', '')}")
-            sub.setTextFormat(Qt.PlainText)
-            sub.setStyleSheet("color:#A8A3D6;")
-            sub.setFont(QFont(FUENTE, 9))
-            lay.addWidget(sub)
-            fila = QHBoxLayout()
-            for txt, op in (("▶️ Escuchar", {"texto": nombre, "valor": c["id"], "accion": "escuchar"}),
-                            ("✅ Usar esta", {"texto": f"Usar «{c['titulo']}»",
-                                             "valor": f"Usar la recomendada {c['id']}", "accion": "directo"})):
-                b = QPushButton(txt)
-                b.setCursor(Qt.PointingHandCursor)
-                b.setFont(QFont(FUENTE, 10))
-                b.setStyleSheet(ESTILO_CHIP)
-                b.clicked.connect(lambda _=False, o=op: self.elegido.emit(o))
-                fila.addWidget(b)
-            fila.addStretch(1)
-            lay.addLayout(fila)
-        self.setMaximumWidth(560)
+        lay.setSpacing(4)
+        for k, sec in enumerate(secciones):
+            cab = QLabel(("" if k == 0 else "\n") + sec["titulo"])
+            cab.setFont(QFont(FUENTE, 12, QFont.Bold))
+            cab.setStyleSheet("color:#F3D58A;")
+            lay.addWidget(cab)
+            for c in sec["canciones"]:
+                fila = QHBoxLayout()
+                col = QVBoxLayout()
+                col.setSpacing(0)
+                nombre = f"{c['titulo']} — {c['artista']}"
+                titulo = QLabel(f"{c['n']}. {nombre}" + (f" ({c['anio']})" if c.get("anio") else ""))
+                titulo.setFont(QFont(FUENTE, 10, QFont.DemiBold))
+                por = QLabel(c.get("por_que", ""))
+                por.setStyleSheet("color:#B7B2E8;")
+                por.setFont(QFont(FUENTE, 9))
+                for lb in (titulo, por):
+                    lb.setTextFormat(Qt.PlainText)
+                    lb.setWordWrap(True)
+                    col.addWidget(lb)
+                fila.addLayout(col, 1)
+                for txt, ayuda, op in (
+                        ("▶️ Escuchar", "Escuchar aquí, desde el estribillo", {"texto": nombre, "valor": c["id"], "accion": "escuchar"}),
+                        ("✅ Usar", "Bajarla y usarla en el edit", {"texto": f"Usar «{c['titulo']}»",
+                                                                "valor": f"Usar la recomendada {c['id']}", "accion": "directo"})):
+                    b = QPushButton(txt)
+                    b.setToolTip(ayuda)
+                    b.setCursor(Qt.PointingHandCursor)
+                    b.setFont(QFont(FUENTE, 10))
+                    b.setStyleSheet(ESTILO_CHIP)
+                    b.clicked.connect(lambda _=False, o=op: self.elegido.emit(o))
+                    fila.addWidget(b, 0, Qt.AlignVCenter)
+                    if op["accion"] == "escuchar":
+                        self.botones[c["id"]] = b
+                lay.addLayout(fila)
+        self.setMaximumWidth(680)
         _aparecer(self)
+
+    def marcar(self, id_, estado):
+        """estado de la canción id_: «sonando», «cargando» o None; las demás vuelven a ▶️ Escuchar."""
+        for k, b in self.botones.items():
+            b.setText({"sonando": "⏸ Pausar", "cargando": "⏳ Cargando"}.get(estado, "▶️ Escuchar") if k == id_ else "▶️ Escuchar")
 
 
 class TarjetaVideo(QFrame):
@@ -749,13 +804,13 @@ class HiloEscuchar(QThread):
     listo = Signal(dict)
     fallo = Signal(str)
 
-    def __init__(self, handler, id_):
+    def __init__(self, handler, id_, de_nuevo=False):
         super().__init__()
-        self.handler, self.id_ = handler, id_
+        self.handler, self.id_, self.de_nuevo = handler, id_, de_nuevo
 
     def run(self):
         try:
-            self.listo.emit(self.handler.escuchar_cancion(self.id_))
+            self.listo.emit(self.handler.escuchar_cancion(self.id_, self.de_nuevo))
         except Exception as e:  # noqa: BLE001
             self.fallo.emit(str(e))
 
@@ -821,9 +876,10 @@ class Ventana(QWidget):
         # --- música
         self.musica = None
         self.lista_musica, self.idx_musica = [], -1
-        self._escuchando = False                         # abriendo una recomendada en YouTube
+        self._pide_oir = None                            # la recomendada que tocaste para oír
         self.vol_musica = float(self.ajustes.get("volumen_musica", 0.6))
         self._fade = None
+        self._saltar_a = 0
         if QMediaPlayer is not None:
             try:
                 self.salida = QAudioOutput()
@@ -841,6 +897,7 @@ class Ventana(QWidget):
                 self.musica.setAudioOutput(self.musica_sal)
                 self.musica.mediaStatusChanged.connect(self._musica_estado)
                 self.musica.errorOccurred.connect(self._musica_error)
+                self.musica.playbackStateChanged.connect(lambda *_: self._actualiza_musica_ui())
             except Exception:  # noqa: BLE001
                 self.musica = None
         # --- micrófono
@@ -1229,24 +1286,53 @@ class Ventana(QWidget):
             archivos = rutas
         self.enviar(op["texto"], archivos, valor=op.get("valor") or None)
 
-    def _escuchar(self, op):
-        """▶️ Escuchar una recomendada: se abre en YouTube, en tu navegador, cerca del estribillo."""
-        if self._escuchando or (self.hilo and self.hilo.isRunning()):
+    def _escuchar(self, op, de_nuevo=False):
+        """▶️ / ⏸ de una recomendada: suena aquí mismo, en el reproductor de la izquierda, sin bajar nada."""
+        id_ = op["valor"]
+        p = self._pista()
+        if p and p.get("yt") == id_ and self.musica is not None and not de_nuevo:           # la que ya está puesta: pausa / sigue
+            self._musica_toggle()
             return
-        self._escuchando = True
-        self._ocupado(True, "Abriendo la canción en YouTube…")
-        hilo = HiloEscuchar(self.handler, op["valor"])
-        hilo.finished.connect(self._fin_escuchar)
+        self._pide_oir = id_                                               # si tocas otra mientras carga, manda la última
+        if self.musica is not None:
+            self.musica.pause()
+        self.lbl_musica.setText("🎵 Cargando la canción…")
+        self._marcar_canciones(id_, "cargando")
+        hilo = HiloEscuchar(self.handler, id_, de_nuevo)
 
-        def abrir(r):
-            self._parar_audio()                           # que la voz de Luna no tape la canción
-            QDesktopServices.openUrl(QUrl(r["url"]))
-        self._lanzar_aux(hilo, abrir)
+        def sonar(r):
+            if self._pide_oir != r["id"]:
+                return
+            if not r.get("stream") or self.musica is None:
+                self._fallo_stream(r)
+                return
+            self._parar_audio()                                            # que la voz de Luna no tape la canción
+            self._musica_reproducir([{"yt": r["id"], "url": r["stream"], "titulo": r["titulo"], "artista": r["artista"],
+                                      "segundo": r["segundo"], "web": r["url"], "otra_vez": de_nuevo}])
+        self._aux.add(hilo)
+        hilo.finished.connect(lambda h=hilo: self._aux.discard(h))
+        hilo.listo.connect(sonar)
+        hilo.fallo.connect(lambda m, i=id_: self._fallo_stream({"id": i, "titulo": op["texto"], "url": f"https://www.youtube.com/watch?v={i}"}))
+        hilo.start()
 
-    def _fin_escuchar(self):
-        self._escuchando = False
-        if not (self.hilo and self.hilo.isRunning()):
-            self._ocupado(False)
+    def _pista(self):
+        return self.lista_musica[self.idx_musica] if 0 <= self.idx_musica < len(self.lista_musica) else None
+
+    def _marcar_canciones(self, id_, estado):
+        for i in range(self.lista.count()):
+            w = self.lista.itemAt(i).widget()
+            if isinstance(w, TarjetaCanciones):
+                w.marcar(id_, estado)
+
+    def _fallo_stream(self, r):
+        """No se pudo oír aquí: se avisa y se ofrece YouTube (los botones de la pregunta se quedan)."""
+        self._musica_parar()
+        self._marcar_canciones(None, None)
+        self._agregar(Burbuja(f"No pude reproducir «{r['titulo']}» aquí (YouTube no me dejó). Si quieres, ábrela allí.",
+                              False, self._ancho_burbuja()))
+        fila = FilaChips([{"texto": "🌐 Abrir en YouTube", "valor": r["url"], "accion": "abrir_url"}])
+        fila.elegido.connect(self._chip)
+        self._agregar(fila)
 
     def _linea_de_tiempo(self):
         """Línea de tiempo sencilla: cambiar las palabras (texto y tiempos) y los planos (segundo y efecto)."""
@@ -1344,6 +1430,8 @@ class Ventana(QWidget):
             self._lanzar_aux(HiloCharla(self.handler, texto), self._resp_charla)
             return
         # 3) Camino normal
+        if (self._pista() or {}).get("yt") and "recomendada" in (valor or ""):
+            self._musica_parar()                          # ya elegiste: la de prueba se calla
         self.adjuntos = []
         self._actualiza_adj()
         self._quitar_chips()
@@ -1395,8 +1483,10 @@ class Ventana(QWidget):
             self._agregar(TarjetaVideo(r["video"], "Versión A" if r.get("video_b") else None))
         if r.get("video_b"):
             self._agregar(TarjetaVideo(r["video_b"], "Versión B"))
+        if r.get("imagen"):
+            self._agregar(TarjetaImagen(r["imagen"]))
         if r.get("momentos"):
-            tarjeta = TarjetaMomentos(r["momentos"])
+            tarjeta = TarjetaMomentos(r["momentos"], antes=bool(r.get("antes_de_editar")))
             tarjeta.elegido.connect(self._chip)
             self._agregar(tarjeta)
         if r.get("canciones"):
@@ -1615,6 +1705,14 @@ class Ventana(QWidget):
 
     # ------------------------------------------------------------------ MÚSICA
     def _musica_error(self, *_):
+        p = self._pista()
+        if p and p.get("yt"):                       # una recomendada en streaming: aviso y botón de YouTube
+            if p.get("otra_vez"):
+                self._fallo_stream({"id": p["yt"], "titulo": p["titulo"], "url": p["web"]})
+            elif self._pide_oir == p["yt"]:         # un corte de YouTube: se pide un enlace nuevo, una vez
+                self._musica_parar()
+                self._escuchar({"texto": p["titulo"], "valor": p["yt"]}, de_nuevo=True)
+            return
         if "musica" not in self._avisos:
             self._avisos.add("musica")
             self._agregar(Burbuja("No pude reproducir esa pista (¿el archivo está dañado o falta internet?). "
@@ -1665,6 +1763,7 @@ class Ventana(QWidget):
         self.idx_musica = i % len(self.lista_musica)
         p = self.lista_musica[self.idx_musica]
         self.musica.setSource(QUrl(p["url"]) if p.get("url") else QUrl.fromLocalFile(p["ruta"]))
+        self._saltar_a = p.get("segundo") or 0          # el estribillo: cuando la pista ya se puede mover
         self._ducking(inmediato=True)
         self.musica.play()
         self._actualiza_musica_ui()
@@ -1699,7 +1798,11 @@ class Ventana(QWidget):
         self._actualiza_musica_ui()
 
     def _musica_estado(self, estado):
-        if QMediaPlayer is not None and estado == QMediaPlayer.MediaStatus.EndOfMedia:
+        listo = (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia)
+        if estado in listo and self._saltar_a and self.musica.isSeekable():
+            seg, self._saltar_a = self._saltar_a, 0
+            self.musica.setPosition(int(seg * 1000))
+        if estado == QMediaPlayer.MediaStatus.EndOfMedia and not (self._pista() or {}).get("yt"):
             self._musica_siguiente(auto=True)
 
     def _slider_volumen(self, v):
@@ -1735,6 +1838,8 @@ class Ventana(QWidget):
             txt = "🎵 " + p["titulo"] + (f" — {p['artista']}" if p.get("artista") else "")
             if len(self.lista_musica) > 1:
                 txt += f"  ({self.idx_musica + 1}/{len(self.lista_musica)})"
+        yt = (self._pista() or {}).get("yt")
+        self._marcar_canciones(yt, "sonando" if sonando else None)
         self.lbl_musica.setToolTip(txt)
         self.lbl_musica.setText(self.lbl_musica.fontMetrics().elidedText(txt, Qt.ElideRight, 262))
 

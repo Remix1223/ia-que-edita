@@ -175,7 +175,7 @@ def general(texto):
         t = ("Edito tus videos: elijo los mejores momentos, corto al ritmo de la música y pongo efectos, textos y "
              f"subtítulos.\nEstilos: {_ESTILOS}. También te recomiendo canciones y cambio lo que no te guste.")
     elif re.search(r"\b(como (se usa|te uso|funciona(s)?|empiezo|empezamos|hago un edit|edito)|que (tengo que|debo) hacer)\b", x):
-        t = ("Mándame un video con el clip 📎 y dime qué quieres.\nLo miro, te propongo estilo y 3 canciones, y te enseño "
+        t = ("Mándame un video con el clip 📎 y dime qué quieres.\nLo miro, te pregunto qué parte, cuánto dura, el estilo y la música, y te enseño "
              "un preview. Ahí me pides cambios, y con «Me gusta» saco el video final.")
     elif re.search(r"\bque (generos|musica|tipo de musica|canciones)\b.*\b(sabes|tienes|puedes|hay|recomiendas|conoces)\b", x):
         t = ("De todo: épica, rock, phonk, electrónica, indie, lo-fi, bachata, funk brasileño, reggaetón, dembow, "
@@ -250,8 +250,7 @@ class Respondedor:
             self.opciones.append(self._b("✂️ Editar este video", "Edita este video"))
         self._log(f"pregunta «{texto[:120]}» -> {t[:200]} ({len(self.peticiones)} petición/es)")
         ya = {o["valor"] for o in self.opciones}
-        pie = "\n\n📊 1 petición a la IA" if any(ok for _m, ok, _d in self.peticiones) else ""
-        return {"texto": t + pie, "voz": _para_voz(t), "video": None, "fallos": [], "peticiones": list(self.peticiones),
+        return {"texto": t, "voz": _para_voz(t), "video": None, "fallos": [], "peticiones": list(self.peticiones),
                 "opciones": self.opciones + [o for o in self.ag._ultimas_opciones if o["valor"] not in ya],
                 "cerebro": self.cerebro, "momentos": [], "video_b": None, "canciones": []}
 
@@ -576,6 +575,9 @@ class Respondedor:
     def _estilo(self):
         from tools.agente_editor import NOMBRES_ESTILO
         e = self.p.d.get("estilo_luna")
+        if e == "ejemplo" and self.p.d.get("ejemplo"):
+            from tools import ejemplo as EJ
+            return f"Lo hice {self.p.d['ejemplo']['nombre']}. Esto copié de él:\n{EJ.resumen(self.p.d['ejemplo'])}"
         if e in NOMBRES_ESTILO:
             return f"Es estilo {NOMBRES_ESTILO[e].split(' ', 1)[1]}."
         if self._es_amv():

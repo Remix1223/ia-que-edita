@@ -108,7 +108,8 @@ def _lista_subtitulos(p: Proyecto, W, H, cache: Path) -> Path:
         ruta_s = str(ruta).replace("\\", "/").replace("'", "'\\''")
         lineas.append(f"file '{ruta_s}'\nduration {dur:.3f}")
 
-    for s in sorted(p.pistas["subtitulos"], key=lambda x: x["en"]):
+    colores = est.get("colores") or []                      # «palabra a palabra» de YouTuber: un color cada una
+    for i, s in enumerate(sorted(p.pistas["subtitulos"], key=lambda x: x["en"])):
         if s["en"] < t - 0.01:                                  # se pisa con la anterior: empieza al acabar ella
             recorte = t - s["en"]
             s = dict(s, en=t, dur=s["dur"] - recorte)
@@ -116,12 +117,14 @@ def _lista_subtitulos(p: Proyecto, W, H, cache: Path) -> Path:
                 continue
         if s["en"] > t + 0.001:
             poner(vacio, s["en"] - t)
-        d = dict(texto=s["texto"], tamano=est.get("tamano", "mediano"), color=est.get("color", "blanco"),
+        d = dict(texto=s["texto"], tamano=est.get("tamano", "mediano"), color=colores[i % len(colores)] if colores else est.get("color", "blanco"),
                  fuente=est.get("fuente", "anton"))
+        if colores:
+            d["contorno"] = 7
         clave = hashlib.md5(json.dumps([d, W, alto]).encode()).hexdigest()[:12]
         ruta = cache / f"sub_{clave}.png"
         if not ruta.exists():
-            img = EL._texto_png(d["texto"], W, d["tamano"], d["color"], d["fuente"])
+            img = EL._texto_png(d["texto"], W, d["tamano"], d["color"], d["fuente"], contorno=d.get("contorno", 14))
             lienzo = Image.new("RGBA", (W, alto), (0, 0, 0, 0))
             img.thumbnail((W, alto))
             lienzo.alpha_composite(img, ((W - img.width) // 2, (alto - img.height) // 2))

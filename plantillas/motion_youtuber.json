@@ -138,7 +138,8 @@
   "Listas como mind map: una línea que se abre en ramas hacia «cámara / iluminación / efectos».",
   "Número gigante («7») con el título alrededor; letras que se dispersan al salir.",
   "B-roll de otros videos como tarjetas con bordes redondeados; al final ventanas flotando.",
-  "Pocos cortes de cámara (0,2/s) pero muchísimos golpes de sonido (1,4/s): cada gráfico entra con su SFX."
+  "Pocos cortes de cámara (0,2/s) pero muchísimos golpes de sonido (1,4/s): cada gráfico entra con su SFX.",
+  "Segunda referencia (YouTuber): una palabra a la vez en amarillo, verde y celeste con contorno negro; tarjeta con el número de suscriptores y clips cortos de apoyo."
  ],
  "reglas": {
   "quitar_silencios": true,
@@ -151,7 +152,7 @@
    "#0b1a6b",
    "#1f3fd1"
   ],
-  "fraccion_graficos": 0.45,
+  "fraccion_graficos": 0.3,
   "toma_persona_seg": [
    3,
    8
@@ -159,6 +160,22 @@
   "transicion": "motion_blur",
   "iconos": "lucide",
   "sfx": true,
-  "motor": "remotion"
+  "motor": "remotion",
+  "subtitulos": {
+   "posicion": "abajo",
+   "tamano": "grande",
+   "fuente": "luckiest",
+   "colores": [
+    "amarillo",
+    "verde",
+    "celeste"
+   ]
+  },
+  "tarjetas": [
+   "contador",
+   "logo",
+   "titulo"
+  ],
+  "insertos": true
  }
 }

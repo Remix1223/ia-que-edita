@@ -722,6 +722,8 @@ class Proyecto:
             self.pistas["subtitulos"] = lista
             if estilo:
                 est = dict(self.d.get("estilo_subtitulos") or {})
+                if estilo.get("color") and not estilo.get("colores"):
+                    est.pop("colores", None)                  # pidió un color: ya no alternan
                 est.update({k: v for k, v in estilo.items() if v})
                 if "animado" in estilo and not estilo["animado"]:
                     est.pop("animado", None)

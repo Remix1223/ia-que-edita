@@ -52,6 +52,20 @@ def leer_etiqueta(texto):
     return (m.group(1) or m.group(2)).strip(" .«»\"“”'")[:60] if m else None
 
 
+_SEGUNDA = re.compile(r"\b(?:y )?en la (?:segunda|2|de ahora|de despues|de después|otra(?= foto))(?: foto)?,?\s+(?:(?:pon(?:le)?|que)\s+)?(?:(?:otra |una |la )?(?:etiqueta|letrero|texto)\s+)?"
+                      r"(?:que )?(?:diga|dice|con|:)?\s*[:«\"“']*\s*(.+?)\s*$", re.I)
+
+
+def leer_dos(texto):
+    """-> (etiqueta, etiqueta de la segunda foto); None lo que no diga. «yo en 2010 y en la segunda que diga yo hoy»."""
+    t = re.sub(r"\s+", " ", texto or "")
+    m = _SEGUNDA.search(t)
+    if not m:
+        return leer_etiqueta(t), None
+    dos = m.group(1).strip(" .«»\"“”'")[:60]
+    return leer_etiqueta(t[:m.start()].rstrip(" ,.")), "" if re.match(r"(?i)^(nada|sin (etiqueta|letrero|texto))$", dos) else dos
+
+
 def _b(texto, valor):
     return {"texto": texto, "valor": valor, "accion": None}
 
@@ -91,7 +105,7 @@ class FlujoFotos:
         self._rec, self._tres_ultimas, self._ab = None, [], None
         plantilla = "antes_despues" if _GLOW.search(x) else "fotos_ritmo" if re.search(
             r"\b(al ritmo|al beat|todas|collage|album|recuerdos)\b", x) or len(fotos) > 2 else None
-        self._pendiente = {"fotos": {"plantilla": plantilla, "rutas": fotos[:MAX_FOTOS], "etiqueta": leer_etiqueta(texto)},
+        self._pendiente = {"fotos": {"plantilla": plantilla, "rutas": fotos[:MAX_FOTOS], "etiqueta": leer_dos(texto)[0], "etiqueta2": leer_dos(texto)[1]},
                            "videos": [], "pedido": texto, "propuesta": "tendencia", "estilo": "tendencia", "paso": "plantilla",
                            "sin_musica": bool(re.search(r"\bsin (musica|cancion)\b", x)), "total": DUR_GLOW}
         if len(fotos) > MAX_FOTOS:
@@ -120,9 +134,17 @@ class FlujoFotos:
             elif re.match(r"^\W*sin (etiqueta|texto|letrero)\b", x):
                 fo["etiqueta"] = ""
             elif texto.strip():
-                fo["etiqueta"] = leer_etiqueta(texto) or texto.strip(" «»\"“”'")[:60]
-        elif leer_etiqueta(texto):
-            fo["etiqueta"] = leer_etiqueta(texto)
+                una, dos = leer_dos(texto)
+                if dos is not None:
+                    fo["etiqueta2"] = dos
+                    una = una or _SEGUNDA.split(texto)[0].strip(" ,.«»\"“”'")[:60]
+                    if una:
+                        fo["etiqueta"] = una
+                else:
+                    fo["etiqueta"] = una or texto.strip(" «»\"“”'")[:60]
+        elif any(v is not None for v in leer_dos(texto)):
+            una, dos = leer_dos(texto)
+            fo.update({k: v for k, v in (("etiqueta", una), ("etiqueta2", dos)) if v is not None})
         return self._avanzar_fotos()
 
     def _avanzar_fotos(self):
@@ -192,13 +214,18 @@ class FlujoFotos:
     def _cambio_fotos(self, texto, x):
         fo = dict(self.proyecto.d["fotos"], rutas=list(self.proyecto.d["fotos"]["rutas"]))
         espera, self._espera_etiqueta = getattr(self, "_espera_etiqueta", False), False
-        nueva = leer_etiqueta(texto)
+        nueva, dos = leer_dos(texto)
+        if dos is not None and not self._es_boton(x) and fo["plantilla"] == "antes_despues":
+            fo["etiqueta2"] = dos
+            if nueva:
+                fo["etiqueta"] = nueva
+            return self._armar_fotos(fo, self._cancion_fotos()), ""
         if re.match(r"^\W*(cambia|pon|edita)(le)? (otra|la|una) etiqueta\W*$", x):
             self._espera_etiqueta = True
             self._opciones = [_b("Sin etiqueta", "Sin etiqueta")]
-            return "", "¿Qué escribo en la etiqueta? Escríbelo tal cual."
+            return "", "¿Qué escribo en la etiqueta? Escríbelo tal cual (o «en la segunda que diga…» para la otra foto)."
         if re.search(r"\b(sin|quita(le)?) (la )?etiqueta\b", x):
-            fo["etiqueta"] = ""
+            fo["etiqueta"] = fo["etiqueta2"] = ""
         elif nueva or espera and not self._es_boton(x):
             fo["etiqueta"] = nueva or texto.strip(" «»\"“”'")[:60]
         elif re.search(r"\b(al reves|cambia el orden|invierte)\b", x):
@@ -244,6 +271,8 @@ class FlujoFotos:
                 # cada dos beats, un latido chiquito (solo después del drop)
                 if a >= corte - 0.05:
                     e["pulsos"] = [int(round((t - a) * fps)) for t in beats[::2] if a + 0.4 < t < b - 0.1]
+                if glow and fo.get("etiqueta2"):
+                    e["etiqueta"] = fo["etiqueta2"]
             esc.append(e)
         rutas = ES.render(esc, W, H, fps, p.carpeta / "escenas", progreso=self._estado)
         sfx = [{"nombre": "impacto", "en": corte, "volumen": 0.8, "por": "accion"}] + (
@@ -251,7 +280,7 @@ class FlujoFotos:
             [{"nombre": "swish", "en": max(0.0, c - 0.1), "volumen": 0.5, "por": "corte"} for c in cortes[1:-1] if abs(c - corte) > 0.05])
         n = len(p._historial)
         p._cambiar("fotos", lambda: (p.pistas["video"].clear(), p.pistas["musica"].clear(), p.pistas["sfx"].clear(),
-                                     p.d.update(fotos={k: fo.get(k) for k in ("plantilla", "rutas", "etiqueta")}, estilo_luna="tendencia"),
+                                     p.d.update(fotos={k: fo.get(k) for k in ("plantilla", "rutas", "etiqueta", "etiqueta2")}, estilo_luna="tendencia"),
                                      [p._poner(r) for r in rutas]))
         if cancion:
             p.poner_musica(cancion, desde=desde, volumen=0.95, fade_in=0.05, fade_out=1.2, bajar_con_voz=False)

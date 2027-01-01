@@ -2,16 +2,18 @@
 // cada una en su segundo del video. «tarjeta», «numero» y «lista» tapan la pantalla con un fondo animado de
 // color; «junto» va con fondo transparente al lado de la persona.
 import React, {createContext, useContext, useEffect, useState} from 'react';
-import {AbsoluteFill, continueRender, delayRender, interpolate, spring, staticFile, useCurrentFrame,
+import {AbsoluteFill, Img, continueRender, delayRender, interpolate, spring, staticFile, useCurrentFrame,
   useVideoConfig, Easing} from 'remotion';
 
 type PalabraT = {w: string; t: number};
 type Item = {texto: string; t: number; icono?: string; svg?: string};
 export type Escena = {
-  tipo: 'tarjeta' | 'numero' | 'lista' | 'junto';
+  tipo: 'tarjeta' | 'numero' | 'lista' | 'junto' | 'contador' | 'logo' | 'titulo' | 'inserto';
   t0: number; t1: number; inicio: number; frames: number;
   palabras?: PalabraT[]; clave?: string; icono?: string; svg?: string; lado?: 'izq' | 'der';
   numero?: string; titulo?: string; items?: Item[];
+  valor?: number; decimales?: number; prefijo?: string; sufijo?: string; color?: string; antes?: string;
+  src?: string; clip?: {base: string; n: number}; foco?: number[]; encaja?: boolean;
 };
 export type MotionProps = {
   width: number; height: number; fps: number; frames: number;
@@ -235,6 +237,95 @@ const Junto: React.FC<{e: Escena; f: number; fuente: string}> = ({e, f, fuente})
   );
 };
 
+// 13690 -> «13,690»
+export const conComas = (v: number, dec = 0) => v.toFixed(dec).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+
+// tarjeta que entra con rebote y se va encogiendo; sin fondo: se sigue viendo a la persona
+const Flota: React.FC<{f: number; n: number; y: number; children: React.ReactNode}> = ({f, n, y, children}) => {
+  const {height: H, fps} = useCfg();
+  const s = spring({frame: f, fps, config: {damping: 12, stiffness: 170, mass: 0.8}});
+  const sale = interpolate(f, [n - 6, n], [0, 1], {...clamp, easing: Easing.in(Easing.cubic)});
+  return (
+    <div style={{position: 'absolute', left: 0, right: 0, top: H * y, display: 'flex', justifyContent: 'center',
+      transform: `translateY(${interpolate(s, [0, 1], [H * 0.08, 0])}px) scale(${interpolate(s, [0, 1], [0.55, 1]) * (1 - 0.35 * sale)})`,
+      opacity: interpolate(f, [0, 3], [0, 1], clamp) * (1 - sale)}}>{children}</div>
+  );
+};
+
+const Contador: React.FC<{e: Escena; f: number; fuente: string}> = ({e, f, fuente}) => {
+  const {width: W} = useCfg();
+  const k = interpolate(f, [2, Math.min(34, e.frames * 0.6)], [0, 1], {...clamp, easing: Easing.out(Easing.exp)});
+  const dec = e.decimales || 0;
+  const txt = `${e.prefijo || ''}${conComas((e.valor || 0) * k, dec)}${e.sufijo || ''}`;
+  const final = `${e.prefijo || ''}${conComas(e.valor || 0, dec)}${e.sufijo || ''}`;
+  const tam = Math.min(W * 0.125, (W * 0.58) / Math.max(4, final.length * 0.6));
+  const fin = Math.exp(-Math.max(0, f - Math.min(34, e.frames * 0.6)) / 5) * (k >= 1 ? 1 : 0);
+  return (
+    <Flota f={f} n={e.frames} y={0.33}>
+      <div style={{display: 'flex', alignItems: 'center', gap: W * 0.035, background: 'rgba(14,14,20,0.95)', borderRadius: W * 0.045,
+        padding: `${W * 0.04}px ${W * 0.05}px`, boxShadow: `0 ${W * 0.02}px ${W * 0.06}px rgba(0,0,0,0.55)`, border: `${W * 0.003}px solid rgba(255,255,255,0.12)`}}>
+        <div style={{width: W * 0.17, height: W * 0.17, flexShrink: 0, borderRadius: '50%', background: e.color || '#2f6bff', display: 'flex', alignItems: 'center', justifyContent: 'center'}}>
+          <Icono svg={e.svg} tam={W * 0.1} f={f - 3} brillo={false} />
+        </div>
+        <div style={{fontFamily: `'${fuente}', sans-serif`, color: '#fff', maxWidth: W * 0.62}}>
+          <div style={{fontSize: tam, fontWeight: 900, lineHeight: 1.05, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap', transform: `scale(${1 + 0.07 * fin})`, transformOrigin: 'left center'}}>{txt}</div>
+          {e.titulo ? <div style={{fontSize: Math.min(W * 0.05, (W * 0.58) / (e.titulo.length * 0.6)), fontWeight: 700, color: '#a9adbb', whiteSpace: 'nowrap', marginTop: W * 0.008}}>{e.titulo}</div> : null}
+        </div>
+      </div>
+    </Flota>
+  );
+};
+
+const Logo: React.FC<{e: Escena; f: number; fuente: string}> = ({e, f, fuente}) => {
+  const {width: W, fps} = useCfg();
+  const g = spring({frame: f, fps, config: {damping: 8, stiffness: 130, mass: 0.7}});
+  return (
+    <Flota f={f} n={e.frames} y={0.34}>
+      <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', gap: W * 0.025}}>
+        <div style={{width: W * 0.3, height: W * 0.3, borderRadius: W * 0.07, background: e.color || '#2f6bff', display: 'flex', alignItems: 'center', justifyContent: 'center',
+          transform: `rotate(${interpolate(g, [0, 1], [-28, 0])}deg)`, boxShadow: `0 ${W * 0.02}px ${W * 0.05}px rgba(0,0,0,0.5)`, border: `${W * 0.008}px solid #fff`}}>
+          <Icono svg={e.svg} tam={W * 0.18} f={f - 2} brillo={false} />
+        </div>
+        <span style={{fontFamily: `'${fuente}', sans-serif`, fontWeight: 900, fontSize: W * 0.075, color: '#fff', textShadow: `0 ${W * 0.006}px ${W * 0.02}px rgba(0,0,0,0.9)`}}>{e.clave}</span>
+      </div>
+    </Flota>
+  );
+};
+
+// la palabra del tema, grande, con un marcador que se pinta por detrás
+const Titulo: React.FC<{e: Escena; f: number; fuente: string}> = ({e, f, fuente}) => {
+  const {width: W} = useCfg();
+  const clave = (e.clave || '').toUpperCase();
+  const tam = Math.min(W * 0.17, (W * 0.8) / Math.max(3, clave.length * 0.68));
+  return (
+    <Flota f={f} n={e.frames} y={0.3}>
+      <div style={{display: 'flex', flexDirection: 'column', alignItems: 'center', fontFamily: `'${fuente}', sans-serif`, fontWeight: 900}}>
+        {e.antes ? <span style={{fontSize: W * 0.058, color: '#fff', textShadow: `0 ${W * 0.004}px ${W * 0.02}px rgba(0,0,0,0.95)`, marginBottom: W * 0.012}}>{e.antes}</span> : null}
+        <div style={{position: 'relative', padding: `${tam * 0.06}px ${tam * 0.22}px`}}>
+          <div style={{position: 'absolute', inset: 0, background: '#ffe100', borderRadius: tam * 0.12, transformOrigin: 'left center', transform: `rotate(-1.6deg) scaleX(${interpolate(f, [3, 12], [0, 1], {...clamp, easing: Easing.out(Easing.cubic)})})`}} />
+          <span style={{position: 'relative', fontSize: tam, lineHeight: 1.1, color: '#0c0c10', whiteSpace: 'nowrap', opacity: interpolate(f, [5, 9], [0, 1], clamp)}}>{clave}</span>
+        </div>
+      </div>
+    </Flota>
+  );
+};
+
+// un clip o una foto corta de lo que se nombra, a pantalla completa
+const Inserto: React.FC<{e: Escena; f: number}> = ({e, f}) => {
+  const {width: W} = useCfg();
+  const src = staticFile(e.clip ? `${e.clip.base}/${String(1 + (f % e.clip.n)).padStart(5, '0')}.jpg` : e.src || '');
+  const golpe = Math.exp(-f / 3.5);
+  const [fx, fy] = e.foco || [0.5, 0.5];
+  return (
+    <AbsoluteFill style={{background: '#000', overflow: 'hidden'}}>
+      {e.encaja ? <Img src={src} style={{position: 'absolute', width: '100%', height: '100%', objectFit: 'cover', transform: 'scale(1.2)', filter: `blur(${W * 0.03}px) brightness(0.6)`}} /> : null}
+      <Img src={src} style={{position: 'absolute', width: '100%', height: '100%', objectFit: e.encaja ? 'contain' : 'cover', objectPosition: `${fx * 100}% ${fy * 100}%`,
+        transform: `translate(${Math.sin(f * 2.9) * golpe * W * 0.02}px, 0) scale(${1.03 + 0.1 * (f / e.frames) + 0.2 * golpe})`, filter: golpe > 0.08 ? `blur(${golpe * 9}px)` : undefined}} />
+      <AbsoluteFill style={{background: '#fff', opacity: interpolate(f, [0, 4], [0.7, 0], clamp)}} />
+    </AbsoluteFill>
+  );
+};
+
 export const Motion: React.FC<MotionProps> = (props) => {
   useFuentes(props.fuentes);
   const paso = Math.max(1, props.paso || 1);
@@ -251,6 +342,10 @@ export const Motion: React.FC<MotionProps> = (props) => {
       <Cfg.Provider value={{fps: props.fps}}>
         {e.tipo === 'numero' ? <Numero e={e} f={f} fuente={fuente} colores={c} />
           : e.tipo === 'lista' ? <Lista e={e} f={f} fuente={fuente} colores={c} />
+          : e.tipo === 'contador' ? <Contador e={e} f={f} fuente={fuente} />
+          : e.tipo === 'logo' ? <Logo e={e} f={f} fuente={fuente} />
+          : e.tipo === 'titulo' ? <Titulo e={e} f={f} fuente={fuente} />
+          : e.tipo === 'inserto' ? <Inserto e={e} f={f} />
           : e.tipo === 'junto' ? <Junto e={e} f={f} fuente={fuente} />
           : <Tarjeta e={e} f={f} fuente={fuente} colores={c} />}
       </Cfg.Provider>

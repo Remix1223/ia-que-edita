@@ -6,6 +6,10 @@ de lo que DICE la persona (transcripción con tiempos) el código saca las escen
   más grande, con un icono que la ilustra (reloj para «horas», cámara para «cámara»…).
 - «numero»: número gigante («7») con lo que cuenta alrededor («reglas de la edición»).
 - «lista»: mind map: una línea que se abre en ramas hacia cada cosa que enumera («cámara, iluminación y efectos»).
+- «contador»: tarjeta con un número que sube («13,690 suscriptores»), sobre la persona.
+- «logo»: el icono de la app o red que nombra (YouTube, Instagram…), entra con rebote.
+- «titulo»: la palabra de la que más habla, grande y con marcador, la primera vez que la dice.
+- «inserto»: un clip o una foto corta de lo que nombra («explosión»): tools/apoyo.py.
 - «junto»: la palabra clave grande junto a la persona (fondo transparente: se la sigue viendo).
 
 Iconos: Lucide (licencia ISC, libre), solo los SVG que se usan, bajados a remotion/public/iconos/.
@@ -25,7 +29,7 @@ from pathlib import Path
 CARPETA_REMOTION = Path(__file__).resolve().parent.parent / "remotion"
 ICONOS_DIR = CARPETA_REMOTION / "public" / "iconos"
 LUCIDE = "https://unpkg.com/lucide-static@0.469.0/icons/{}.svg"
-VERSION = 6
+VERSION = 11
 
 # raíz de la palabra (sin tildes) -> icono de Lucide
 ICONOS = {
@@ -38,7 +42,7 @@ ICONOS = {
     "dinero": "banknote", "plata": "banknote", "pago": "wallet", "gratis": "gift", "precio": "tag",
     "musica": "music", "cancion": "music", "sonido": "volume-2", "audio": "audio-lines", "micro": "mic", "voz": "mic",
     "celular": "smartphone", "telefono": "smartphone", "movil": "smartphone", "app": "smartphone",
-    "corazon": "heart", "amor": "heart", "gust": "thumbs-up", "like": "thumbs-up", "seguidor": "users",
+    "corazon": "heart", "amor": "heart", "gust": "thumbs-up", "like": "thumbs-up", "seguidor": "users", "suscri": "users", "visita": "eye",
     "gente": "users", "persona": "user", "amigo": "users", "equipo": "users", "client": "users",
     "estrella": "star", "mejor": "trophy", "ganar": "trophy", "gana": "trophy", "premio": "trophy",
     "fuego": "flame", "viral": "flame", "crec": "trending-up", "subir": "trending-up", "vista": "eye", "ver": "eye",
@@ -110,19 +114,68 @@ def _numero(w):
     return NUMEROS.get(x)
 
 
+LOGOS = {"youtube": ("youtube", "#ff0033"), "instagram": ("instagram", "#e1306c"), "tiktok": ("music-2", "#111111"), "twitch": ("twitch", "#9146ff"),
+         "facebook": ("facebook", "#1877f2"), "internet": ("globe", "#1f6feb"), "github": ("github", "#24292f")}
+DECENAS = {"veinte": 20, "treinta": 30, "cuarenta": 40, "cincuenta": 50, "sesenta": 60, "setenta": 70, "ochenta": 80, "noventa": 90,
+           "cien": 100, "ciento": 100, "doscientos": 200, "trescientos": 300, "quinientos": 500, "trece": 13, "catorce": 14, "quince": 15}
+MONEDAS = {"dolares": "$", "dolar": "$", "euros": "€", "pesos": "$"}
+
+
+def cantidad(ws, i):
+    """Un número «de contar» que empieza en la palabra i -> {"valor", "decimales", "prefijo", "sufijo", "n" (palabras)} o None.
+    «13,690», «14 mil», «catorce mil», «2 millones», «50 %», «$500». Los años y los números chicos («7 reglas») no."""
+    t = str(ws[i]["w"]).strip(" .,;:!?¡¿").lower()
+    m = re.fullmatch(r"([$€])?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d{1,2})?)(k|m|%)?", t)
+    sig = [_n(w["w"]) for w in ws[i + 1:i + 3]] + ["", ""]
+    n, pre, suf, dec = 1, "", "", 0
+    if m:
+        cifra, pre = m.group(2), m.group(1) or ""
+        if re.fullmatch(r"\d{1,3}(?:[.,]\d{3})+", cifra):
+            v = float(re.sub(r"[.,]", "", cifra))
+        else:
+            v = float(cifra.replace(",", "."))
+            dec = len(cifra) - cifra.replace(",", ".").index(".") - 1 if re.search(r"[.,]", cifra) else 0
+        if m.group(3) == "k":
+            v, dec = v * 1000, 0
+        elif m.group(3) == "m":
+            suf = " M"
+        elif m.group(3) == "%":
+            suf = "%"
+    else:
+        v = DECENAS.get(_n(t)) or NUMEROS.get(_n(t))
+        if v is None or _n(t) == "mil" or not (sig[0] in ("mil", "millones") or v >= 20):
+            return None
+        v = float(v)
+    if sig[0] == "mil":
+        v, dec, n = v * 1000, 0, 2
+    elif sig[0] in ("millones", "millon"):
+        suf, n = f" {'millón' if v == 1 else 'millones'}", 2
+    elif sig[0] == "por" and sig[1] == "ciento" or str(ws[i + 1]["w"]).strip(" .,") == "%" if i + 1 < len(ws) else False:
+        suf, n = "%", 3 if sig[0] == "por" else 2
+    k = i + n
+    if k < len(ws) and _n(ws[k]["w"]) == "de" and k + 1 < len(ws) and _n(ws[k + 1]["w"]) in MONEDAS:
+        k += 1
+    if k < len(ws) and _n(ws[k]["w"]) in MONEDAS:
+        pre, n = pre or MONEDAS[_n(ws[k]["w"])], k - i + 1
+    if not (suf or pre) and (v < 20 or 1900 <= v <= 2100 and not re.search(r"[.,]", t)):
+        return None
+    return {"valor": v, "decimales": dec, "prefijo": pre, "sufijo": suf, "n": n}
+
+
 def _clave(w):
     x = _n(w)
     return len(x) >= 5 and x not in VACIAS and not x.isdigit() and not x.endswith("mente")
 
 
-def escenas(palabras, total, fraccion=0.45, hueco=0.9, semilla=1):
+def escenas(palabras, total, fraccion=0.45, hueco=0.9, semilla=1, apoyo=None, cada_inserto=3.5):
     """palabras [{"w","t0","t1"}] (segundos de la línea de tiempo) -> lista de escenas (dicts) sin pisarse.
+    apoyo(palabra) -> {"ruta", "de"} o None: de dónde salen los insertos (tools/apoyo.buscar); sin él no hay.
     fraccion: parte del video tapada por las pantallas completas (la referencia: ~45 %)."""
     rng = random.Random(semilla)
     ws = [w for w in palabras if str(w.get("w", "")).strip()]
     out, ocupado = [], []
 
-    def libre(a, b):
+    def libre(a, b, hueco=hueco):
         return a >= 0.6 and b <= total - 0.3 and all(b + hueco <= x or a >= y + hueco for x, y in ocupado)
 
     def poner(e):
@@ -132,6 +185,65 @@ def escenas(palabras, total, fraccion=0.45, hueco=0.9, semilla=1):
     def tramo(i, n):
         return [{"w": str(ws[k]["w"]).strip(), "t": round(ws[k]["t0"], 3)} for k in range(i, min(len(ws), i + n))]
 
+    # 0) cantidades: una tarjeta que cuenta («13,690 suscriptores en YouTube»)
+    for i, w in enumerate(ws):
+        c = cantidad(ws, i)
+        if not c:
+            continue
+        titulo, ult = [], ws[i + c["n"] - 1]
+        for x in [] if str(ult["w"]).rstrip().endswith((",", ".", "?", "!")) and c["n"] > 1 else ws[i + c["n"]:i + c["n"] + 4]:
+            limpio = str(x["w"]).strip(" ,.;:¿?¡!")
+            if x["t0"] - ult["t1"] > 0.6 or _n(limpio) in CORTAN_TITULO:
+                break
+            titulo.append(limpio)
+            ult = x
+            if str(x["w"]).rstrip().endswith((",", ".", "?", "!")) or _n(limpio) in LOGOS:
+                break
+        if not any(_n(t) in LOGOS for t in titulo):              # «suscriptores en dos días» -> «suscriptores»
+            corte = next((k for k, t in enumerate(titulo) if k and _n(t) in VACIAS), len(titulo))
+            titulo = titulo[:corte]
+        while titulo and _n(titulo[-1]) in VACIAS:
+            titulo.pop()
+        while titulo and _n(titulo[0]) in ("de", "del"):
+            titulo.pop(0)
+        a, b = w["t0"] - 0.1, max(w["t0"] + 2.0, ult["t1"] + 0.5)
+        if libre(a, b, 0.25):
+            marca = next((LOGOS[_n(t)] for t in titulo if _n(t) in LOGOS), None)
+            poner({"tipo": "contador", "t0": round(a, 3), "t1": round(b, 3), **{k: c[k] for k in ("valor", "decimales", "prefijo", "sufijo")},
+                   "titulo": " ".join(titulo), "icono": marca[0] if marca else next((icono_de(t) for t in titulo if icono_de(t)), None) or
+                   ("banknote" if c["prefijo"] else "trending-up"), "color": marca[1] if marca else "#2f6bff"})
+    # 0b) el tema: la palabra clave que más repite, la primera vez que la dice
+    veces = {}
+    for i, w in enumerate(ws):
+        if _clave(w["w"]) and _n(w["w"]) not in LOGOS:
+            veces.setdefault(_n(w["w"])[:6], []).append(i)
+    for _r, idx in sorted(veces.items(), key=lambda v: (-len(v[1]), v[1][0]))[:3]:
+        i = idx[0]
+        antes = [str(x["w"]).strip(" ,.;:¿?¡!") for x in ws[max(0, i - 3):i] if ws[i]["t0"] - x["t0"] < 1.5]
+        a, b = ws[i]["t0"] - 0.15, ws[i]["t1"] + 1.5
+        if len(idx) >= 2 and libre(a, b, 0.25):
+            poner({"tipo": "titulo", "t0": round(a, 3), "t1": round(b, 3), "antes": " ".join(antes), "clave": str(ws[i]["w"]).strip(" ,.;:¿?¡!")})
+            break
+    # 0c) marcas que nombra (su icono) y cosas que se pueden ver (un clip o una foto)
+    ult_inserto, ya = -99.0, set()
+    for i, w in enumerate(ws):
+        x = _n(w["w"])
+        a = w["t0"] - 0.08
+        u = out[-1] if out and out[-1]["tipo"] == "inserto" else None
+        if x in LOGOS and x not in ya and u and u["t0"] + 1.1 <= a < u["t1"] + 0.05:      # la foto le deja sitio al icono
+            ocupado.remove((u["t0"], u["t1"]))
+            u["t1"] = round(a - 0.06, 3)
+            ocupado.append((u["t0"], u["t1"]))
+        if x in LOGOS and x not in ya and libre(a, a + 1.5, 0.05):
+            ya.add(x)
+            poner({"tipo": "logo", "t0": round(a, 3), "t1": round(a + 1.5, 3), "icono": LOGOS[x][0], "color": LOGOS[x][1], "clave": str(w["w"]).strip(" ,.;:¿?¡!")})
+        elif apoyo and a - ult_inserto >= cada_inserto and libre(a, a + 1.5, 0.05):
+            m = apoyo(w["w"])
+            if m and m["raiz"] not in ya:
+                ya.add(m["raiz"])
+                ult_inserto = a
+                poner({"tipo": "inserto", "t0": round(a, 3), "t1": round(max(a + 1.5, min(w["t1"] + 0.9, a + 2.2)), 3), "ruta": m["ruta"], "de": m["de"],
+                       "clave": str(w["w"]).strip(" ,.;:¿?¡!")})
     # 1) números con lo que cuentan: «7 reglas» (hasta que la frase sigue con «que», «porque»…)
     for i, w in enumerate(ws):
         n = _numero(w["w"])
@@ -203,9 +315,11 @@ def escenas(palabras, total, fraccion=0.45, hueco=0.9, semilla=1):
         if not _clave(w["w"]):
             continue
         ic = icono_de(w["w"])
+        if ic is None and re.search(r"(aba|abas|aban|abamos|aron|ieron|ando|iendo|aste|iste)$|^(cuento|cuenta|cambio|llegue|empece|empezar|puede|pueden|quiero|quiere)$", _n(w["w"])):
+            continue                                          # un verbo suelto no dice nada en una tarjeta
         candidatas.append(((2 if ic else 0) + min(len(_n(w["w"])), 10) / 10 + rng.random() * 0.3, i, ic))
     candidatas.sort(reverse=True)
-    tapado = sum(e["t1"] - e["t0"] for e in out if e["tipo"] in ("numero", "lista"))
+    tapado = sum(e["t1"] - e["t0"] for e in out if e["tipo"] in ("numero", "lista", "inserto"))
     for _p, i, ic in candidatas:
         w = ws[i]
         ini = max(0, i - 2)                               # la frase alrededor, como la dice
@@ -218,7 +332,7 @@ def escenas(palabras, total, fraccion=0.45, hueco=0.9, semilla=1):
         b = max(ws[fin]["t1"] + 0.45, a + 1.3)
         if not libre(a, b):
             continue
-        pantalla = tapado < fraccion * total and (ic is not None or rng.random() < 0.5)
+        pantalla = tapado < fraccion * total and (ic is not None or not apoyo and rng.random() < 0.5)
         e = {"tipo": "tarjeta" if pantalla else "junto", "t0": round(a, 3), "t1": round(min(b, a + 2.6), 3),
              "palabras": tramo(ini, fin - ini + 1), "clave": str(w["w"]).strip(" ,.¿?¡!"), "icono": ic,
              "lado": rng.choice(("izq", "der"))}
@@ -254,6 +368,7 @@ def capa(escenas_, W, H, fps, carpeta_cache: Path, fuente="poppins_xb", colores=
     if not ok:
         raise RuntimeError(motivo)
     fuentes = RL._fuentes([(None, None, fuente)])
+    paquete, mias = RL.paquete(progreso), []
     escenas_r, cursor = [], 0
     for e in escenas_:
         n = max(1, int(round((e["t1"] - e["t0"]) * fps)))
@@ -263,6 +378,20 @@ def capa(escenas_, W, H, fps, carpeta_cache: Path, fuente="poppins_xb", colores=
         for it in r.get("items") or []:
             if it.get("icono"):
                 it["svg"] = svg(it["icono"])
+        if r.get("ruta"):                                # inserto: sus cuadros se copian donde Chrome los ve
+            from tools import escenas as ES
+            if not (Path(paquete) / "index.html").is_file():
+                raise RuntimeError("no pude preparar Remotion (falló al empaquetar las animaciones)")
+            pre = f"tmp_{clave}_{len(escenas_r)}"
+            destino = Path(paquete) / "public" / pre
+            mias.append(destino)
+            destino.mkdir(parents=True, exist_ok=True)
+            if str(r["ruta"]).lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                ES.foto_lista(r["ruta"], destino / "0.jpg")
+                r.update(src=f"{pre}/0.jpg", **ES.encuadre(r["ruta"], W, H))
+            else:
+                r.update(clip={"base": pre, "n": ES._cuadros_clip({"ruta": r["ruta"]}, n, fps, destino, W, H)})
+            r.pop("ruta")
         escenas_r.append(r)
         cursor += n
     props = {"width": W, "height": H, "fps": fps, "frames": max(1, cursor), "fuentes": fuentes,
@@ -276,9 +405,13 @@ def capa(escenas_, W, H, fps, carpeta_cache: Path, fuente="poppins_xb", colores=
     shutil.rmtree(salida, ignore_errors=True)
     if progreso:
         progreso("Animando los gráficos con Remotion…")
-    cmd = [_npx(), "remotion", "render", RL.paquete(progreso), "Motion", str(salida), f"--props={f_props}", "--sequence",
+    cmd = [_npx(), "remotion", "render", paquete, "Motion", str(salida), f"--props={f_props}", "--sequence",
            "--image-format=png", "--log=error", f"--concurrency={RL.concurrencia()}"]
-    r = RL.correr(cmd, 3600)          # en su turno, con aviso si no alcanza la memoria
+    try:
+        r = RL.correr(cmd, 3600)      # en su turno, con aviso si no alcanza la memoria
+    finally:
+        for m in mias:
+            shutil.rmtree(m, ignore_errors=True)
     pngs = sorted(salida.glob("*.png"))
     if r.returncode != 0 or not pngs:
         raise RuntimeError("Remotion falló: " + (r.stderr or r.stdout)[-300:])

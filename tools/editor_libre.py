@@ -129,11 +129,11 @@ def _por_tramo(src, dst, inicio, fin, vf, af="anull"):
     _correr(entrada + ["-filter_complex", cad, "-map", "[vo]", "-map", "[ao]"] + VIDEO_OUT + AUDIO_OUT + [dst])
 
 
-def _texto_png(texto, ancho_video, tam="mediano", color="blanco", fuente="anton", sombra=True):
+def _texto_png(texto, ancho_video, tam="mediano", color="blanco", fuente="anton", sombra=True, contorno=14):
     from tools import tipografias as F
     colores = {"blanco": (255, 255, 255), "amarillo": (255, 230, 40), "rojo": (240, 40, 40), "negro": (15, 15, 15),
                "azul": (60, 140, 255), "verde": (70, 230, 110), "naranja": (255, 140, 30), "rosa": (255, 90, 190),
-               "dorado": (240, 190, 80), "morado": (170, 90, 255)}
+               "dorado": (240, 190, 80), "morado": (170, 90, 255), "celeste": (70, 215, 255)}
     rgb = colores.get(_n(color), (255, 255, 255))
     frac = {"chico": 0.045, "pequeno": 0.045, "mediano": 0.075, "grande": 0.11, "gigante": 0.16}.get(_n(tam), 0.075)
     clave = fuente if fuente in F.CATALOGO else "anton"
@@ -152,7 +152,7 @@ def _texto_png(texto, ancho_video, tam="mediano", color="blanco", fuente="anton"
         else:
             act = prueba
     lineas.append(act)
-    borde = max(2, size // 14)
+    borde = max(2, size // contorno)
     alto_l = int(size * 1.18)
     w = int(max(f.getlength(li) for li in lineas)) + borde * 4 + 20
     h = alto_l * len(lineas) + borde * 4 + 20
@@ -635,7 +635,7 @@ def ex_dividir(src, carpeta, partes=None, cada=None):
 
 COLORES_RGB = {"blanco": (255, 255, 255), "amarillo": (255, 221, 0), "rojo": (235, 40, 40), "azul": (40, 140, 255),
                "verde": (40, 210, 90), "naranja": (255, 140, 0), "rosa": (255, 90, 170), "dorado": (240, 190, 60),
-               "morado": (160, 80, 255), "negro": (20, 20, 20)}
+               "morado": (160, 80, 255), "negro": (20, 20, 20), "celeste": (60, 210, 255)}
 
 
 def op_seguir(src, dst, modo="persona"):

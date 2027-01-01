@@ -16,9 +16,10 @@ from pathlib import Path
 from tools.memoria import PocaMemoria
 from tools.proyecto import ErrorEdicion
 
-VERSION = 2
+VERSION = 5
 TEMAS = {   # fondo, texto, acento, letra normal, letra de los títulos
     "oscuro": {"fondo": ["#07070c", "#1a1a33"], "texto": "#ffffff", "acento": "#ffd400", "fuente": "poppins_xb", "fuenteTitulo": "anton"},
+    "explica": {"fondo": ["#07070c", "#16162a"], "texto": "#ffffff", "acento": "#ff3b30", "fuente": "poppins_b", "fuenteTitulo": "archivoblack"},
 }
 LADO_FOTO = 2000
 
@@ -107,6 +108,9 @@ def _medios(e, frames, fps, carpeta: Path, prefijo, W, H):
     if e.get("imagen"):
         d["src"] = copiar(e["imagen"], 0)
         d = {**encuadre(e["imagen"], W, H), **d}
+    if e.get("iconos"):
+        from tools import motion
+        d["svgs"] = [x for x in (motion.svg(i) for i in d.pop("iconos")) if x]
     if e.get("imagenes"):
         d["srcs"] = [copiar(x, i) for i, x in enumerate(e["imagenes"])]
     if e.get("clip"):

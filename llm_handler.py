@@ -563,9 +563,10 @@ class LLMHandler:
         # una vez que empezó una sesión de edición, todo sigue con la editora (aunque el primer turno fallara)
         if not vids_subidos and self.agente is None:            # «edita el mío como este <link>»: aún sin tu video
             from tools import ejemplo as EJ
+            from tools import flujo_explicativo as EX
             from tools import flujo_fotos as FO
             return (any(k["rol"] == "ejemplo" for k in EJ.links(texto)) and EJ.pide(texto, True)
-                    or FO.para_mi(texto, archivos) and not (self.asist is not None and self.asist.activo))
+                    or (FO.para_mi(texto, archivos) or EX.pide(texto)) and not (self.asist is not None and self.asist.activo))
         return True
 
     def es_pregunta(self, texto):

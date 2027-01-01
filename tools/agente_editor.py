@@ -32,6 +32,7 @@ from tools import cerebro as CB
 from tools import memoria as MEM
 from tools import prompt_luna as PL
 from tools.flujo_ejemplo import FlujoEjemplo
+from tools.flujo_explicativo import FlujoExplicativo, pide as _pide_explicativo
 from tools.flujo_fotos import FlujoFotos
 from tools.flujo_inicio import FlujoInicio
 from tools.flujo_inicio import leer as _leer_alcance
@@ -161,7 +162,7 @@ def _n(x):
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", x)).strip()
 
 
-class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
+class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos, FlujoExplicativo):
     def __init__(self, cliente=None, prompt_sistema=None, on_estado=None, **_):
         # cliente/prompt_sistema se aceptan por compatibilidad: el cerebro es tools/cerebro.py y el prompt se
         # arma por partes con tools/prompt_luna.py
@@ -2422,7 +2423,7 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
         from tools import preguntas as PR
         from tools import ejemplo as EJ
         con_ejemplo = EJ.pide(texto, bool(EJ.links(texto)) or any(str(a).lower().endswith(EXT_VIDEO) for a in archivos or []))
-        if not self._espera_letrero() and PR.es_pregunta(texto, solo_con_signo=self._espera_cancion) and not self._es_boton(_n(texto)) and not (
+        if not self._espera_letrero() and not _pide_explicativo(texto) and not self._espera_tema() and PR.es_pregunta(texto, solo_con_signo=self._espera_cancion) and not self._es_boton(_n(texto)) and not (
                 con_ejemplo and (archivos or EJ.links(texto))):
             r = PR.Respondedor(self).responder(texto, archivos)        # una pregunta NUNCA cambia el proyecto
             if r is not None:
@@ -2437,7 +2438,7 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
             if a.lower().endswith(EXT_AUDIO):
                 self.adjuntos = [k for k in self.adjuntos if k != a] + [a]
         try:
-            r = self._turno_fotos(texto, nuevos) or self._turno_ejemplo(texto, nuevos)     # «edita el mío como este»
+            r = self._turno_explica(texto, nuevos) or self._turno_fotos(texto, nuevos) or self._turno_ejemplo(texto, nuevos)     # «edita el mío como este»
         except CB.SinCuota as e:
             r = CB.mensaje_sin_cuota(e), ""
         except ErrorEdicion as e:
@@ -2518,6 +2519,8 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
                 pregunta = duda_cancion or "Esa no la pude conseguir. Dime otra, pega el link o elige una de la tarjeta."
             elif self._pendiente and self._pendiente.get("fotos") and not videos_nuevos:
                 respuesta, pregunta = self._fotos_musica_lista(texto, sin_musica)
+            elif self._pendiente and self._pendiente.get("explica") and not videos_nuevos:
+                respuesta, pregunta = self._explica_lista(texto, sin_musica)
             elif self._pendiente and not videos_nuevos and estilo and not (cancion_nueva or tiene_cancion or sin_musica
                                                                           or self._pendiente["sin_musica"]):
                 self._pendiente["estilo"] = estilo          # cambió el estilo: falta la canción
@@ -2615,6 +2618,8 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
         p = self._p()
         if p.d.get("fotos"):
             return self._fotos_otra_cancion(cancion, evitar)
+        if p.d.get("explica"):
+            return self._explica_otra_cancion(cancion, evitar=evitar)
         cancion = cancion or next((x for x in reversed(self.adjuntos) if x.lower().endswith(EXT_AUDIO)), None)
         if not cancion:
             return "No encontré la canción."
@@ -3127,7 +3132,7 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
                 video_b = ab["video_b"]
                 que = "más rápida" if ab["tipo_b"] == "rapida" else "más calmada"
                 lineas.append(f"Te armé 2 versiones: la A y la B ({que}). ¿Cuál te gusta más?")
-            propios = (self._botones_fotos() if self.proyecto.d.get("fotos") else None)
+            propios = (self._botones_fotos() if self.proyecto.d.get("fotos") else self.BOTONES_EXPLICA if self.proyecto.d.get("explica") else None)
             con_escenas = propios is not None                          # hecho con escenas: sus botones son otros
             fijas = [{"texto": t, "valor": v, "accion": None} for t, v in
                      (propios or self.BOTONES_PREVIEW)]

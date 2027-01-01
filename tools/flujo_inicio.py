@@ -223,6 +223,8 @@ class FlujoInicio:
             pend["paso"] = "estilo"
             self._opciones = [_b(NOMBRES_ESTILO[e] + (" (Recomendado)" if e == pend["propuesta"] else ""), f"Sí, estilo {e}")
                               for e in _alternativas(pend["propuesta"])]
+            if sum(len((self.mapas.get(v) or {}).get("frases") or []) for v in pend["videos"]) >= 3 and total <= 150 and len(pend["videos"]) == 1:
+                self._opciones.append(_b("📊 Explicativo", "Hazlo explicativo"))      # tu voz con gráficos encima
             return intro, f"¿Qué estilo quieres? {pend['razon']}, así que te recomiendo **{_sin_emoji(pend['propuesta'])}**."
         # 5) música (según el estilo que ya eligió)
         tiene = any(a.lower().endswith(EXT_AUDIO) for a in self.adjuntos)

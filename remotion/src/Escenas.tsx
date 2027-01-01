@@ -4,8 +4,10 @@ import React from 'react';
 import {useCurrentFrame} from 'remotion';
 import {AbsoluteFill, DatosEscena, PropsEscena, Tema, useFuentesLuna} from './escenas/base';
 import {Foto} from './escenas/fotos';
+import {Buscador, Cta, Cuadricula, Frase, Mapa, Numero, SobreClip, Titulo} from './escenas/explica';
 
-export const ESCENAS: Record<string, React.FC<PropsEscena>> = {foto: Foto};
+export const ESCENAS: Record<string, React.FC<PropsEscena>> = {foto: Foto, titulo: Titulo, numero: Numero, buscador: Buscador, mapa: Mapa,
+  cuadricula: Cuadricula, clip: SobreClip, frase: Frase, cta: Cta};
 
 export type EscenasProps = {width: number; height: number; fps: number; frames: number;
   fuentes: {nombre: string; archivo: string}[]; tema: Tema; escena: DatosEscena | null};

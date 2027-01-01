@@ -38,6 +38,14 @@ tarjeta («13,690 suscriptores»), el icono de la red que nombras entra con rebo
 Si nombras algo que se puede ver («explosión», «dinero») mete una imagen corta: primero busca un archivo tuyo que se llame así
 (en `videos/`, `imagenes/`, `gifs/` o lo que mandes por el chat) y si no hay, una foto de dominio público. A internet solo sale esa palabra.
 
+### Explicativo con motion graphics
+Botón «📊 Video explicativo» o «hazme un video explicando por qué el cielo es azul». Dale un tema, tu guion («guion: …») o un video tuyo
+hablando (hasta 2 minutos). Luna escribe el guion y elige una escena para cada frase (1 petición a la IA), te lo enseña y espera tu «✅ Hazlo así».
+Escenas: título gigante, número que sube, barra de búsqueda, mapa de puntos, cuadrícula, texto sobre una imagen, frase animada, tú hablando
+y llamada a la acción. La IA solo elige y rellena: no escribe animaciones. Un tema o un guion llevan voz gratis (necesita internet); con tu video, tu voz.
+Después: «en la 3 pon un mapa de México» (1 petición; solo se redibuja lo que cambia), «otro color», «otra música», o manda una foto y di «en la 2».
+Los datos los escribe la IA: compruébalos antes de publicar. Dibujar unos 35 s de video tarda varios minutos en una PC modesta.
+
 ### Usar un video como ejemplo
 Manda un video de ejemplo (📎 o link de TikTok, Instagram o YouTube) y el tuyo, y dile «edita el mío como este».
 Luna te cuenta qué entendió, te pregunta «¿Lo hago así?», edita, compara su edit con el ejemplo y lo corrige.
@@ -57,6 +65,7 @@ Solo copia la forma (ritmo, color, texto, efectos): nunca sus imágenes, textos,
 - `tools/preguntas.py`: responde tus preguntas sobre la música, el video y la edición con datos reales, sin tocar el proyecto.
 - `tools/flujo_inicio.py`: las preguntas de antes de editar y que el edit respete lo que elegiste.
 - `tools/flujo_fotos.py`: las tendencias con fotos.
+- `tools/flujo_explicativo.py`: el explicativo (guion, escenas, voz). `tools/mapas.py`: los mapas de puntos (Natural Earth, dominio público).
 - `tools/escenas.py`, `remotion/src/escenas/`: la biblioteca de escenas animadas (un `.mp4` por escena, con caché).
 - `tools/motion.py`, `remotion/src/Motion.tsx`: los gráficos del Motion YouTuber. `tools/apoyo.py`: las imágenes de apoyo (lista revisada en `tools/datos/apoyo.json`; si falta algo, Wikimedia Commons y Openverse, de una en una y respetando sus pausas).
 - `tools/ejemplo.py`, `tools/flujo_ejemplo.py`: analiza un video de ejemplo y edita el tuyo igual (los estilos que guardas van a `plantillas/`).

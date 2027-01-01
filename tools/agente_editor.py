@@ -863,7 +863,12 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
             if nombre:
                 ev.append((e["en"], nombre, 4, "accion"))
         for g_ in p.pistas.get("graficos") or []:
-            ev.append((max(0.0, g_["en"] - 0.08), "whoosh" if g_["tipo"] != "junto" else "pop", 4, "texto"))
+            nombre = {"junto": "pop", "contador": "pop", "logo": "pop", "titulo": "swish", "inserto": "whoosh"}.get(g_["tipo"], "whoosh")
+            if g_["tipo"] == "inserto" and _n(g_.get("clave", "")).startswith(("explo", "bomba", "rayo", "trueno")):
+                nombre = "impacto"
+            ev.append((max(0.0, g_["en"] - 0.08), nombre, 4, "texto"))
+            if g_["tipo"] == "contador":                  # cuando el número llega
+                ev.append((g_["en"] + min(1.13, g_["dur"] * 0.6), "ding", 4, "texto"))
         raf = [x for c, x, _y in pos if c.get("grupo") == "rafaga"]
         if raf:
             ev.append((min(raf), "golpe", 5, "accion"))
@@ -2179,7 +2184,13 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
         palabras = self._palabras_linea()
         if len(palabras) < 4:
             raise ErrorEdicion("no entendí casi nada de lo que dice la persona: sin eso no puedo sacar los gráficos")
-        esc = MO.escenas(palabras, p.duracion())
+        from tools import apoyo as AP
+        reglas = _plantilla("motion_youtuber")["reglas"]
+        pide = _n(self._pedido)
+        mios = [a for a in self.adjuntos if a not in {m["ruta"] for m in p.d["medios"].values()} and not a.lower().endswith(EXT_AUDIO)]
+        self._estado("Buscando imágenes de apoyo para lo que dices…")
+        esc = MO.escenas(palabras, p.duracion(), fraccion=reglas["fraccion_graficos"],
+                         apoyo=None if re.search(r"\bsin (insertos|imagenes|apoyo)\b", pide) else lambda w: AP.buscar(w, mios))
 
         def poner():
             p.pistas["graficos"] = [{"id": _id_corto("g"), "en": e["t0"], "dur": round(e["t1"] - e["t0"], 3),
@@ -2191,12 +2202,26 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
                                               for g in p.pistas["graficos"]):
                 p.pistas["texto"].remove(t)
         p.guardar()
+        subs = 0
+        if not re.search(r"\bsin (subtitulos|letras?|texto)\b", pide):
+            con_texto = [(e["t0"], e["t1"]) for e in esc if e["tipo"] in ("tarjeta", "numero", "lista")]
+            con_texto += [(e["t0"], e["t0"] + 0.25) for e in esc if e["tipo"] == "titulo"]        # solo tapa su palabra: lo que sigue se lee
+            frases = []
+            for i, w in enumerate(palabras):                  # una palabra a la vez; donde un gráfico ya la escribe, no
+                sig = palabras[i + 1]["t0"] if i + 1 < len(palabras) else w["t1"] + 0.4
+                texto = str(w["w"]).strip(" .,;:¿?¡!«»\"").upper()
+                if texto and not any(a - 0.05 <= w["t0"] < b for a, b in con_texto):
+                    tope = min([a for a, _b in con_texto if a > w["t0"]] or [1e9])
+                    frases.append({"texto": texto, "en": w["t0"], "dur": max(0.12, min(sig, w["t1"] + 0.45, tope) - w["t0"])})
+            if frases:
+                subs = p.poner_subtitulos(frases, reglas["subtitulos"])
         self.ejecutar("sfx", {"volumen": 0.85})
         tipos = {}
         for e in esc:
             tipos[e["tipo"]] = tipos.get(e["tipo"], 0) + 1
-        pantalla = sum(e["t1"] - e["t0"] for e in esc if e["tipo"] != "junto")
-        return {"graficos": len(esc), "tipos": tipos, "pantalla": round(100 * pantalla / max(0.1, p.duracion())),
+        pantalla = sum(e["t1"] - e["t0"] for e in esc if e["tipo"] in ("tarjeta", "numero", "lista", "inserto"))
+        return {"graficos": len(esc), "tipos": tipos, "subtitulos": subs,
+                "insertos": [f"«{e['clave']}»" + (" (tuyo)" if e["de"] == "tuyo" else "") for e in esc if e["tipo"] == "inserto"], "pantalla": round(100 * pantalla / max(0.1, p.duracion())),
                 "iconos": sorted({e["icono"] for e in esc if e.get("icono")} |
                                  {i["icono"] for e in esc for i in e.get("items") or [] if i.get("icono")}),
                 "silencios": r.get("silencios", 0) if r["ok"] else 0, "muletillas": r.get("muletillas", 0) if r["ok"] else 0}
@@ -2761,15 +2786,14 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
                 plan["final"] = dict(fin_, palabra=fin_.get("palabra") or "HISTORIA", color="rojo",
                                      dur=max(3.0, float(fin_.get("dur") or 3.0)))
             if self._estilo_turno == "motion":
-                # los gráficos ya muestran las palabras: sin textos gigantes del plan ni subtítulos (salvo que los pida)
+                # los gráficos ya muestran las palabras: sin textos gigantes del plan; los subtítulos los pone plantilla_motion
                 plan["textos"] = []
                 if (self._alcance or {}).get("que") not in ("mejor", "parte") and not re.search(
                         r"\b(\d+\s*(s|seg|segundos|min|minutos)|corto|resumen|solo lo mejor)\b", _n(pedido)):
                     # la charla entera (el código quita silencios y trabas): recortar a trozos pierde lo que explica
                     plan["clips"] = [{"archivo": i + 1, "desde": 0.0, "hasta": float(m.get("duracion") or 0) or None}
                                      for i, (_v, m) in enumerate(mapas)]
-                if not re.search(r"subtitul", _n(pedido)):
-                    plan.pop("subtitulos", None)
+                plan.pop("subtitulos", None)
         self._ajustar_alcance(plan, mapas, estirar=self._estilo_turno in ("amv", "viaje", None))
         self._aplicar_plan(plan, [v for v, _m in mapas])
         if self.proyecto is not None and self._estilo_turno:
@@ -3103,9 +3127,10 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
                 video_b = ab["video_b"]
                 que = "más rápida" if ab["tipo_b"] == "rapida" else "más calmada"
                 lineas.append(f"Te armé 2 versiones: la A y la B ({que}). ¿Cuál te gusta más?")
-            con_escenas = bool(self.proyecto.d.get("fotos"))             # hecho con escenas: sus botones son otros
+            propios = (self._botones_fotos() if self.proyecto.d.get("fotos") else None)
+            con_escenas = propios is not None                          # hecho con escenas: sus botones son otros
             fijas = [{"texto": t, "valor": v, "accion": None} for t, v in
-                     (self._botones_fotos() if con_escenas else self.BOTONES_PREVIEW)]
+                     (propios or self.BOTONES_PREVIEW)]
             fijas.append({"texto": "↩️ Deshacer", "valor": "Deshaz el último cambio", "accion": None})
             ab_ops = ([{"texto": "🅰️ Me quedo con la A", "valor": "Me quedo con la A", "accion": None},
                        {"texto": "🅱️ Me quedo con la B", "valor": "Me quedo con la B", "accion": None}] if ab else [])
@@ -3367,10 +3392,12 @@ def _describir(hechos, p=None):
                        + "\n   ".join(r["lineas"]))
         elif nombre == "plantilla_motion":
             nom = {"tarjeta": "palabra clave a pantalla completa", "numero": "número gigante", "lista": "lista en ramas",
-                   "junto": "palabra junto a la persona"}
+                   "junto": "palabra junto a la persona", "contador": "número que sube", "logo": "logo con rebote",
+                   "titulo": "título con la palabra clave", "inserto": "inserto de apoyo"}
             partes = [f"{n} {nom.get(t, t)}" for t, n in (r.get("tipos") or {}).items()]
             out.append(f"Motion graphics (Remotion) sacados de lo que dices: {', '.join(partes)}; tapan ~{r.get('pantalla')} % "
-                       f"del video con fondo animado" + (f"; iconos: {', '.join(r['iconos'])}" if r.get("iconos") else "")
+                       f"del video" + (f"; insertos: {', '.join(r['insertos'])}" if r.get("insertos") else "") +
+                       (f"; {r['subtitulos']} subtítulos de una palabra en amarillo, verde y celeste" if r.get("subtitulos") else "") + (f"; iconos: {', '.join(r['iconos'])}" if r.get("iconos") else "")
                        + ".")
         elif nombre == "plantilla_viaje":
             if r.get("paneles"):

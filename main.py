@@ -1191,7 +1191,8 @@ class Ventana(QWidget):
     def bienvenida(self):
         texto, voz = self.handler.saludo()
         self._agregar(Burbuja(texto, False, self._ancho_burbuja()))
-        ops = [{"texto": "✂️ Editar un video", "valor": "editar_video", "accion": None}]
+        ops = [{"texto": "✂️ Editar un video", "valor": "editar_video", "accion": None},
+               {"texto": "🔥 Tendencia con fotos", "valor": "Quiero hacer una tendencia con fotos", "accion": None}]
         self._poner_chips(ops)
         if not self.decir(voz):
             self.orbe.pulso(1800)

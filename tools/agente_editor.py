@@ -32,6 +32,7 @@ from tools import cerebro as CB
 from tools import memoria as MEM
 from tools import prompt_luna as PL
 from tools.flujo_ejemplo import FlujoEjemplo
+from tools.flujo_fotos import FlujoFotos
 from tools.flujo_inicio import FlujoInicio
 from tools.flujo_inicio import leer as _leer_alcance
 from tools.proyecto import (CARPETA_PROYECTOS, EXT_AUDIO, EXT_IMAGEN, EXT_VIDEO, FORMATOS, POSICIONES,
@@ -160,7 +161,7 @@ def _n(x):
     return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]", " ", x)).strip()
 
 
-class AgenteEditor(FlujoEjemplo, FlujoInicio):
+class AgenteEditor(FlujoEjemplo, FlujoInicio, FlujoFotos):
     def __init__(self, cliente=None, prompt_sistema=None, on_estado=None, **_):
         # cliente/prompt_sistema se aceptan por compatibilidad: el cerebro es tools/cerebro.py y el prompt se
         # arma por partes con tools/prompt_luna.py
@@ -2396,7 +2397,7 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio):
         from tools import preguntas as PR
         from tools import ejemplo as EJ
         con_ejemplo = EJ.pide(texto, bool(EJ.links(texto)) or any(str(a).lower().endswith(EXT_VIDEO) for a in archivos or []))
-        if PR.es_pregunta(texto, solo_con_signo=self._espera_cancion) and not self._es_boton(_n(texto)) and not (
+        if not self._espera_letrero() and PR.es_pregunta(texto, solo_con_signo=self._espera_cancion) and not self._es_boton(_n(texto)) and not (
                 con_ejemplo and (archivos or EJ.links(texto))):
             r = PR.Respondedor(self).responder(texto, archivos)        # una pregunta NUNCA cambia el proyecto
             if r is not None:
@@ -2411,7 +2412,7 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio):
             if a.lower().endswith(EXT_AUDIO):
                 self.adjuntos = [k for k in self.adjuntos if k != a] + [a]
         try:
-            r = self._turno_ejemplo(texto, nuevos)              # «edita el mío como este»
+            r = self._turno_fotos(texto, nuevos) or self._turno_ejemplo(texto, nuevos)     # «edita el mío como este»
         except CB.SinCuota as e:
             r = CB.mensaje_sin_cuota(e), ""
         except ErrorEdicion as e:
@@ -2490,6 +2491,8 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio):
             elif self._pendiente and not videos_nuevos and (duda_cancion or pidio_cancion and not cancion_nueva):
                 self._espera_cancion = True
                 pregunta = duda_cancion or "Esa no la pude conseguir. Dime otra, pega el link o elige una de la tarjeta."
+            elif self._pendiente and self._pendiente.get("fotos") and not videos_nuevos:
+                respuesta, pregunta = self._fotos_musica_lista(texto, sin_musica)
             elif self._pendiente and not videos_nuevos and estilo and not (cancion_nueva or tiene_cancion or sin_musica
                                                                           or self._pendiente["sin_musica"]):
                 self._pendiente["estilo"] = estilo          # cambió el estilo: falta la canción
@@ -2585,6 +2588,8 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio):
         """Nueva canción para el edit que ya existe: se cambia la música (mejor tramo + clímax), se rehacen los
         golpes al ritmo y se arma el preview. 0 peticiones a la IA."""
         p = self._p()
+        if p.d.get("fotos"):
+            return self._fotos_otra_cancion(cancion, evitar)
         cancion = cancion or next((x for x in reversed(self.adjuntos) if x.lower().endswith(EXT_AUDIO)), None)
         if not cancion:
             return "No encontré la canción."
@@ -3098,13 +3103,15 @@ class AgenteEditor(FlujoEjemplo, FlujoInicio):
                 video_b = ab["video_b"]
                 que = "más rápida" if ab["tipo_b"] == "rapida" else "más calmada"
                 lineas.append(f"Te armé 2 versiones: la A y la B ({que}). ¿Cuál te gusta más?")
-            fijas = [{"texto": t, "valor": v, "accion": None} for t, v in self.BOTONES_PREVIEW]
+            con_escenas = bool(self.proyecto.d.get("fotos"))             # hecho con escenas: sus botones son otros
+            fijas = [{"texto": t, "valor": v, "accion": None} for t, v in
+                     (self._botones_fotos() if con_escenas else self.BOTONES_PREVIEW)]
             fijas.append({"texto": "↩️ Deshacer", "valor": "Deshaz el último cambio", "accion": None})
             ab_ops = ([{"texto": "🅰️ Me quedo con la A", "valor": "Me quedo con la A", "accion": None},
                        {"texto": "🅱️ Me quedo con la B", "valor": "Me quedo con la B", "accion": None}] if ab else [])
             opciones = ab_ops + (opciones if opciones else []) + fijas
             try:
-                momentos = self._momentos()
+                momentos = [] if con_escenas else self._momentos()
                 if momentos:
                     lineas.append("Estos son los momentos que elegí: toca uno para quitarlo o cambiarlo.")
             except Exception as e:  # noqa: BLE001  (las miniaturas no pueden tumbar la respuesta)

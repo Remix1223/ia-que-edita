@@ -46,11 +46,13 @@ INICIALES = (VIDEO, "phonk", "reggaetón")
 OTROS = ("dembow", "funk", "bachata", "trap", "electrónica")
 # lo que se usa en cada tipo de edit
 POR_ESTILO = {"amv": "anime edit songs {a}", "cinematico": "sad emotional edit songs {a}", "mezcla": "emotional epic edit songs {a}",
-              "viaje": "travel reels songs {a}", "vlog": "aesthetic vlog songs {a}", "motion": "chill background music reels {a}"}
-RESERVA = {"amv": "phonk", "mezcla": "phonk"}          # si faltan para «Para tu video», de dónde se completa
+              "viaje": "travel reels songs {a}", "vlog": "aesthetic vlog songs {a}", "motion": "chill background music reels {a}",
+              "tendencia": "glow up edit songs phonk funk {a}"}
+RESERVA = {"amv": "phonk", "mezcla": "phonk", "tendencia": "phonk"}          # si faltan para «Para tu video», de dónde se completa
 TIPO_EDIT = {"amv": "AMV (cortes rápidos al beat, energía)", "cinematico": "cinemático (planos largos, emoción)",
              "mezcla": "mezcla de cinemático y AMV", "viaje": "viaje cinematográfico", "vlog": "vlog con efectos de sonido",
-             "motion": "YouTuber hablando, con motion graphics (la música va de fondo)"}
+             "motion": "YouTuber hablando, con motion graphics (la música va de fondo)",
+             "tendencia": "trend de fotos de TikTok (glow up): phonk o funk brasileño con un drop muy marcado, donde cambia la foto"}
 
 SISTEMA = """Eres supervisor musical de edits virales (AMV, Reels, TikTok, CapCut) para un público hispano. Te paso lo que se VE en
 un video y listas de lo que suena AHORA en YouTube. Eliges las canciones que mejor le van a ESE video.

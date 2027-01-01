@@ -173,7 +173,8 @@ def general(texto):
              "alguien hablando; y Viaje y Vlog, para lo que grabas tú.")
     elif re.search(r"\b(que (mas )?(sabes|puedes) hacer|que haces|para que sirves|en que (me )?(puedes )?ayudas?r?)\b", x):
         t = ("Edito tus videos: elijo los mejores momentos, corto al ritmo de la música y pongo efectos, textos y "
-             f"subtítulos.\nEstilos: {_ESTILOS}. También te recomiendo canciones y cambio lo que no te guste.")
+             f"subtítulos.\nEstilos: {_ESTILOS}. También te recomiendo canciones y cambio lo que no te guste.\n"
+             "Y con fotos hago tendencias: antes y después (glow up) o fotos al ritmo.")
     elif re.search(r"\b(como (se usa|te uso|funciona(s)?|empiezo|empezamos|hago un edit|edito)|que (tengo que|debo) hacer)\b", x):
         t = ("Mándame un video con el clip 📎 y dime qué quieres.\nLo miro, te pregunto qué parte, cuánto dura, el estilo y la música, y te enseño "
              "un preview. Ahí me pides cambios, y con «Me gusta» saco el video final.")

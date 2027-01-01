@@ -348,6 +348,13 @@ class Proyecto:
             return c["id"]
         return self._cambiar(f"agregar clip de «{Path(ruta).name}»", f)
 
+    def _poner(self, ruta):
+        """Un video entero al final de la pista, dentro de un cambio ya abierto (las escenas que dibuja Luna)."""
+        mid = self.registrar_medio(ruta)
+        c = {"id": _id("c"), "medio": mid, "desde": 0.0, "hasta": round(self.d["medios"][mid]["dur"], 3), "velocidad": 1.0, "volumen": 1.0}
+        self.pistas["video"].append(c)
+        return c["id"]
+
     def editar(self, id_, **campos):
         """Cambia campos de un elemento (ej. editar('t1', texto='HOLA', en=3))."""
         def f():

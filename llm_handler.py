@@ -519,7 +519,7 @@ class LLMHandler:
             self.ultimo_archivo_subido = vids_subidos[0]
         self._llm_respondio = False
         try:
-            if self._usar_agente(texto, vids_subidos):
+            if self._usar_agente(texto, vids_subidos, archivos):
                 r = self._editar_con_agente(texto, archivos)
                 self._anotar(texto, r)
                 return r
@@ -552,7 +552,7 @@ class LLMHandler:
     # ------------------------------------------------------------------ editora con línea de tiempo
     SALIR_EDITOR = ("cerrar proyecto", "salir del editor", "salir del proyecto", "terminar proyecto")
 
-    def _usar_agente(self, texto, vids_subidos):
+    def _usar_agente(self, texto, vids_subidos, archivos=()):
         """La editora con herramientas se encarga si mandan un video o si ya hay un proyecto abierto.
         LUNA_EDITOR_AGENTE=0 en el .env vuelve al asistente anterior."""
         if os.getenv("LUNA_EDITOR_AGENTE", "1") == "0" or not (GM.disponible() or self.client):
@@ -563,7 +563,9 @@ class LLMHandler:
         # una vez que empezó una sesión de edición, todo sigue con la editora (aunque el primer turno fallara)
         if not vids_subidos and self.agente is None:            # «edita el mío como este <link>»: aún sin tu video
             from tools import ejemplo as EJ
-            return any(k["rol"] == "ejemplo" for k in EJ.links(texto)) and EJ.pide(texto, True)
+            from tools import flujo_fotos as FO
+            return (any(k["rol"] == "ejemplo" for k in EJ.links(texto)) and EJ.pide(texto, True)
+                    or FO.para_mi(texto, archivos) and not (self.asist is not None and self.asist.activo))
         return True
 
     def es_pregunta(self, texto):

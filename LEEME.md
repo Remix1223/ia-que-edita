@@ -25,6 +25,12 @@ La música sale por secciones (Para tu video, Phonk, Reggaetón y más estilos),
 clásicos) y ▶️ Escuchar suena en el reproductor de la izquierda sin bajar nada. Solo «Usar» la descarga.
 Tu cuota de IA: pregúntale «¿cuánta cuota me queda?».
 
+### Tendencias con fotos
+Manda fotos (JPG o PNG) con 📎, sin video. «Antes y después» (glow up): la foto de antes con tu etiqueta en un rectángulo negro
+y fuego abajo; en el drop de la canción entra la de ahora con destello y zoom lento (11 s, vertical). «Fotos al ritmo»: de 2 a 20
+fotos que cambian con el beat. La etiqueta la escribes tú. Después puedes decir «cambia la etiqueta», «cambia el orden» u «otra música».
+Las fotos no se mandan a ninguna IA.
+
 ### Usar un video como ejemplo
 Manda un video de ejemplo (📎 o link de TikTok, Instagram o YouTube) y el tuyo, y dile «edita el mío como este».
 Luna te cuenta qué entendió, te pregunta «¿Lo hago así?», edita, compara su edit con el ejemplo y lo corrige.
@@ -43,6 +49,8 @@ Solo copia la forma (ritmo, color, texto, efectos): nunca sus imágenes, textos,
 - `tools/recomendar_musica.py`: si no dices canción, 3 distintas para ESE video (y 3 latinas con «Algo latino»), comprobadas en YouTube sin bajar nada (1 petición como mucho).
 - `tools/preguntas.py`: responde tus preguntas sobre la música, el video y la edición con datos reales, sin tocar el proyecto.
 - `tools/flujo_inicio.py`: las preguntas de antes de editar y que el edit respete lo que elegiste.
+- `tools/flujo_fotos.py`: las tendencias con fotos.
+- `tools/escenas.py`, `remotion/src/escenas/`: la biblioteca de escenas animadas (un `.mp4` por escena, con caché).
 - `tools/ejemplo.py`, `tools/flujo_ejemplo.py`: analiza un video de ejemplo y edita el tuyo igual (los estilos que guardas van a `plantillas/`).
 - `tools/medir_referencia.py`: mide un video cuadro por cuadro (cortes, color, zooms…); si es una grabación de CapCut, solo la vista previa.
 - `tools/ritmos.py`: música hecha por código sin derechos: phonk, trap, electro, dembow, bachata y lofi.
